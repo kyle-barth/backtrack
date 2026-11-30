@@ -318,6 +318,42 @@ pub fn exclusive_fullscreen() -> bool {
     unsafe { SHQueryUserNotificationState(&mut state) == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN }
 }
 
+/// A monitor as Windows has it right now: its device name (`\\.\DISPLAY1`), whether it's the main one, and where it
+/// is (left, top, right, bottom, physical pixels).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorSlot {
+    pub device: String,
+    pub primary: bool,
+    pub rect: [i32; 4],
+}
+
+/// The monitors Windows has right now, in its own order (the order Tauri lists them in). A cheap call, made on any
+/// thread: rec_app polls it to notice a monitor switching off, coming back or being plugged in.
+pub fn monitor_layout() -> Vec<MonitorSlot> {
+    use windows_sys::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
+    unsafe extern "system" fn each(mon: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+        let out = &mut *(out as *mut Vec<MonitorSlot>);
+        let mut mi: MONITORINFOEXW = std::mem::zeroed();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(mon, &mut mi as *mut MONITORINFOEXW as *mut _) != 0 {
+            let n = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
+            let r = mi.monitorInfo.rcMonitor;
+            out.push(MonitorSlot {
+                device: String::from_utf16_lossy(&mi.szDevice[..n]),
+                primary: mi.monitorInfo.dwFlags & 1 != 0, // MONITORINFOF_PRIMARY
+                rect: [r.left, r.top, r.right, r.bottom],
+            });
+        }
+        1
+    }
+    let mut out: Vec<MonitorSlot> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut out as *mut Vec<MonitorSlot> as LPARAM);
+    }
+    out
+}
+
 /// Top-left corner (physical pixels) of the monitor that the window in front fully covers, like a full-screen game.
 pub fn fullscreen_monitor() -> Option<(i32, i32)> {
     use windows_sys::Win32::Foundation::RECT;
@@ -441,5 +477,18 @@ mod tests {
         child.wait().unwrap();
         assert!(process_exe(child.id()).is_none());
         assert!(!still_open(&win(&exe, child.id())));
+    }
+
+    /// The monitors as rec_app watches them (none on a PC without one, which is fine too).
+    #[test]
+    fn monitors_have_device_names_and_one_main_one() {
+        let layout = monitor_layout();
+        eprintln!("{layout:?}");
+        for m in &layout {
+            assert!(m.device.starts_with(r"\\.\DISPLAY"), "{m:?}");
+            assert!(m.rect[2] > m.rect[0] && m.rect[3] > m.rect[1], "{m:?}");
+        }
+        assert!(layout.is_empty() || layout.iter().filter(|m| m.primary).count() == 1, "{layout:?}");
+        assert_eq!(layout, monitor_layout(), "the same twice when nothing changed");
     }
 }

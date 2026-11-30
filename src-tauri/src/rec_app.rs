@@ -51,6 +51,58 @@ pub fn monitors(app: &AppHandle) -> Vec<MonitorInfo> {
         .collect()
 }
 
+/// The device name of the monitor at `index` in [`monitors`]' numbering (main one first, else the first), if any.
+fn device_at(layout: &[winutil::MonitorSlot], index: u32) -> Option<String> {
+    let mut ms: Vec<&winutil::MonitorSlot> = layout.iter().collect();
+    ms.sort_by_key(|m| !m.primary);
+    ms.get(index as usize).or(ms.first()).map(|m| m.device.clone())
+}
+
+/// The monitor the recorder was last started on (see watch_displays).
+static RECORDING_ON: Mutex<Option<String>> = Mutex::new(None);
+
+/// What to do once the monitors have changed and settled: restart the recorder when the monitor its setting points
+/// at is a different one now (the recorded one switched off and another became the main one, or it came back), or
+/// when it had given up (no monitor to record for a while). Not when there's no monitor at all yet.
+fn restart_for_monitors(want: Option<&str>, recording_on: Option<&str>, state: &str) -> bool {
+    want.is_some() && (want != recording_on || matches!(state, "error" | "off"))
+}
+
+/// Watch for monitors switching off, coming back or being plugged in. A switched-off monitor ends its capture (ffmpeg
+/// carries on with the audio; recorder.rs notices and restarts), and the recorder may then be recording another
+/// monitor, or have given up when there was none: once the layout has settled, restart it on the right one.
+pub fn watch_displays(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut last = winutil::monitor_layout();
+        let mut settling = false;
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = winutil::monitor_layout();
+            if now != last {
+                last = now;
+                settling = true; // wait for one more look without changes: they come in bursts
+                continue;
+            }
+            if !std::mem::take(&mut settling) {
+                continue;
+            }
+            let st = app.state::<Arc<AppState>>();
+            let cfg = st.settings.lock().unwrap().recorder.clone();
+            if !cfg.enabled {
+                continue;
+            }
+            let want = device_at(&now, cfg.monitor);
+            let on = RECORDING_ON.lock().unwrap().clone();
+            let state = st.recorder.state();
+            if restart_for_monitors(want.as_deref(), on.as_deref(), &state) {
+                util::log("info", &format!("monitors changed ({} now): restarting the recorder on {}", now.len(), want.as_deref().unwrap_or("?")));
+                start_recorder(&app);
+            }
+        }
+    });
+}
+
 fn monitor_size(app: &AppHandle, index: u32) -> (u32, u32) {
     let ms = monitors(app);
     ms.iter()
@@ -355,6 +407,7 @@ pub fn start_recorder(app: &AppHandle) {
             return;
         };
         let mon = monitor_size(&app, cfg.monitor);
+        *RECORDING_ON.lock().unwrap() = device_at(&winutil::monitor_layout(), cfg.monitor);
         // Started by someone (or a driver reset): if it fails, it gets the full set of retries again.
         st.recorder.reset_failures();
         if let Err(e) = st.recorder.start(&tools, &cfg, mon, on_change_fn(&app)) {
@@ -636,5 +689,41 @@ mod tests {
         let err = tray_state(&failed);
         assert_eq!(err, (false, "Backtrack · ffmpeg stopped".to_string()));
         assert!(tray_changed(&mut last, &err), "a new error");
+    }
+
+    fn slot(device: &str, primary: bool) -> winutil::MonitorSlot {
+        winutil::MonitorSlot { device: device.into(), primary, rect: [0, 0, 1920, 1080] }
+    }
+
+    /// The recorder's monitor setting counts like the Settings list: the main monitor first, then Windows' order.
+    #[test]
+    fn monitor_numbers_count_from_the_main_one() {
+        let both = [slot(r"\\.\DISPLAY2", false), slot(r"\\.\DISPLAY1", true)];
+        assert_eq!(device_at(&both, 0).as_deref(), Some(r"\\.\DISPLAY1"));
+        assert_eq!(device_at(&both, 1).as_deref(), Some(r"\\.\DISPLAY2"));
+        assert_eq!(device_at(&both, 5).as_deref(), Some(r"\\.\DISPLAY1"), "a monitor that's gone: the main one");
+        assert_eq!(device_at(&[], 0), None);
+    }
+
+    /// What happened on 28 Nov (two monitors, the main one recorded): it switched off, the other went three minutes
+    /// later, and both came back hours later. The recorder follows: onto the other monitor, nothing to record, back.
+    #[test]
+    fn monitors_switching_off_and_back_restart_the_recorder_only_when_needed() {
+        let (main, other) = (slot(r"\\.\DISPLAY1", true), slot(r"\\.\DISPLAY2", false));
+        let restart = |layout: &[winutil::MonitorSlot], on: &str, state: &str| {
+            restart_for_monitors(device_at(layout, 0).as_deref(), Some(on), state)
+        };
+        // A game changing the main monitor's resolution, or the other monitor switching off: carry on.
+        assert!(!restart(&[main.clone(), other.clone()], r"\\.\DISPLAY1", "on"));
+        assert!(!restart(std::slice::from_ref(&main), r"\\.\DISPLAY1", "on"));
+        // The recorded one switches off and the other becomes the main one: record that one.
+        assert!(restart(&[slot(r"\\.\DISPLAY2", true)], r"\\.\DISPLAY1", "on"));
+        // No monitor at all: nothing to start (the recorder retries, then gives up).
+        assert!(!restart_for_monitors(device_at(&[], 0).as_deref(), Some(r"\\.\DISPLAY2"), "error"));
+        // They come back: back to the main one, even after giving up.
+        assert!(restart(&[main.clone(), other.clone()], r"\\.\DISPLAY2", "error"));
+        assert!(restart(&[main.clone(), other.clone()], r"\\.\DISPLAY1", "error"), "gave up meanwhile");
+        // Waiting to retry on the right monitor already: the retry does it.
+        assert!(!restart(&[main, other], r"\\.\DISPLAY1", "starting"));
     }
 }

@@ -16,6 +16,10 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.4.10', date: '2026-11-30', title: 'Keeps recording when a monitor switches off', items: [
+    { kind: 'fixed', text: 'Switching a monitor off no longer leaves clips with no picture', more: 'The replay buffer used to carry on with sound alone, so a clip saved afterwards could be hours long with nothing to see. Now recording starts again by itself, and goes back to that monitor when you switch it on.', highlight: true },
+    { kind: 'improved', text: 'A clip is never much longer than your replay buffer', more: 'Even if recording goes wrong, a saved clip stays about the length you set.' },
+  ] },
   { version: '0.4.9', date: '2026-11-27', title: 'Ultrawide crops and safer saves', items: [
     { kind: 'new', text: 'Crop ultrawide clips to 16:9', more: 'In the editor’s Canvas, drag the crop onto your game and resize it to fit, so the export shows just the game. Backtrack remembers it for each clip.', highlight: true },
     { kind: 'fixed', text: 'Saving a clip no longer fails with “being used by another process”', more: 'Clips that didn’t finish saving because of it are recovered when Backtrack starts.', highlight: true },

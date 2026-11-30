@@ -699,6 +699,7 @@ fn main() {
             rec_app::register_hotkeys(&handle);
             rec_app::status_pump(handle.clone());
             rec_app::watch_gpu(&handle);
+            rec_app::watch_displays(&handle);
             if state.settings.lock().unwrap().recorder.enabled {
                 rec_app::start_recorder(&handle);
             }

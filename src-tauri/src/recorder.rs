@@ -74,6 +74,41 @@ struct Chunk {
     data: Arc<Vec<u8>>,
 }
 
+/// A chunk normally lasts one keyframe interval (a second). With no keyframes (the video stopped), one is closed
+/// after this long anyway, so old audio still leaves the ring and a clip can't grow past the buffer length (a monitor
+/// switched off once left a single 4 h 49 min chunk of audio).
+const MAX_CHUNK_MS: u64 = 5000;
+
+/// Audio this far ahead of the last video frame means the video has stopped for good: ffmpeg interleaves its output,
+/// so while the video is only paused (a still screen) the audio waits for it (measured: never ahead at all over a 30 s
+/// still screen). Once the capture ends (its monitor switched off or unplugged), ffmpeg carries on with audio alone.
+const VIDEO_GONE_SECS: f64 = 5.0;
+
+/// The stream id and PTS (90 kHz) of the PES packet a TS packet starts, if it starts one with a PTS.
+fn pes_pts(p: &[u8]) -> Option<(u8, u64)> {
+    if p[1] & 0x40 == 0 {
+        return None;
+    }
+    let off = match (p[3] >> 4) & 3 {
+        1 => 4,
+        3 => 5 + p[4] as usize,
+        _ => return None,
+    };
+    let h = p.get(off..off + 14)?;
+    if h[..3] != [0, 0, 1] || h[7] & 0x80 == 0 {
+        return None;
+    }
+    let q = &h[9..14];
+    let pts = ((q[0] as u64 >> 1) & 7) << 30 | (q[1] as u64) << 22 | (q[2] as u64 >> 1) << 15 | (q[3] as u64) << 7 | q[4] as u64 >> 1;
+    Some((h[3], pts))
+}
+
+/// `a - b` in 90 kHz ticks, across the 33-bit PTS wrap (every 26.5 hours).
+fn pts_diff(a: u64, b: u64) -> i64 {
+    const WRAP: i64 = 1 << 33;
+    (a as i64 - b as i64 + WRAP / 2).rem_euclid(WRAP) - WRAP / 2
+}
+
 #[derive(Default)]
 struct Ring {
     chunks: VecDeque<Chunk>,
@@ -84,13 +119,26 @@ struct Ring {
     pmt_pid: u16,
     bytes: usize,
     keep_ms: u64,
+    /// The PTS of the latest video frame and audio packet, and of the first audio packet (see `video_lag_secs`).
+    video_pts: Option<u64>,
+    audio_pts: Option<u64>,
+    first_audio_pts: Option<u64>,
 }
 
 impl Ring {
-    fn push_packet(&mut self, p: &[u8]) -> bool {
+    /// Add one TS packet that arrived at `now` (wall clock, ms). True when it closed a chunk.
+    fn push_packet(&mut self, p: &[u8], now: u64) -> bool {
         let pid = (((p[1] & 0x1f) as u16) << 8) | p[2] as u16;
         let pusi = p[1] & 0x40 != 0;
         let afc = (p[3] >> 4) & 3;
+        if let Some((sid, pts)) = pes_pts(p) {
+            if pid == VIDEO_PID {
+                self.video_pts = Some(pts);
+            } else if (0xC0..=0xDF).contains(&sid) {
+                self.audio_pts = Some(pts);
+                self.first_audio_pts.get_or_insert(pts);
+            }
+        }
         if pid == 0 {
             if pusi {
                 let off = 5 + p[4] as usize;
@@ -106,23 +154,24 @@ impl Ring {
             return false;
         }
         let keyframe = pid == VIDEO_PID && afc & 2 != 0 && p[4] > 0 && p[5] & 0x40 != 0;
+        // Only at the start of a packet of its own (a PES), so a frame or an audio packet isn't cut in two.
+        let overdue = !keyframe && pusi && self.cur_wall != 0 && now.saturating_sub(self.cur_wall) > MAX_CHUNK_MS;
         let mut new_chunk = false;
-        if keyframe {
+        if keyframe || overdue {
             if !self.cur.is_empty() {
                 let data = Arc::new(std::mem::take(&mut self.cur));
                 self.bytes += data.len();
                 self.chunks.push_back(Chunk { wall_ms: self.cur_wall, data });
                 new_chunk = true;
             }
-            self.cur_wall = util::now_ms();
-            self.cur.reserve(4 << 20);
+            self.cur_wall = now;
+            self.cur.reserve(if keyframe { 4 << 20 } else { 64 << 10 });
         }
         if self.cur_wall == 0 {
             return false; // nothing useful before the first keyframe
         }
         self.cur.extend_from_slice(p);
         if new_chunk {
-            let now = util::now_ms();
             while self.chunks.len() > 1 && now.saturating_sub(self.chunks[1].wall_ms) > self.keep_ms {
                 if let Some(c) = self.chunks.pop_front() {
                     self.bytes -= c.data.len();
@@ -135,6 +184,25 @@ impl Ring {
     fn filled_secs(&self) -> f64 {
         self.chunks.front().map(|c| util::now_ms().saturating_sub(c.wall_ms) as f64 / 1000.0).unwrap_or(0.0)
     }
+
+    /// What a clip from `start_wall` on is made of: every chunk from the last one that starts by then (the first
+    /// chunk otherwise), plus the one still filling, and when the first starts. None with nothing buffered yet.
+    fn parts_from(&self, start_wall: u64) -> Option<(Vec<Arc<Vec<u8>>>, u64)> {
+        let idx = self.chunks.iter().rposition(|c| c.wall_ms <= start_wall).unwrap_or(0);
+        let first = self.chunks.get(idx)?.wall_ms;
+        let mut parts: Vec<Arc<Vec<u8>>> = self.chunks.iter().skip(idx).map(|c| c.data.clone()).collect();
+        if !self.cur.is_empty() {
+            parts.push(Arc::new(self.cur.clone()));
+        }
+        Some((parts, first))
+    }
+
+    /// How far (seconds) the audio is ahead of the last video frame, or of the first audio if no frame has come yet.
+    fn video_lag_secs(&self) -> f64 {
+        let Some(a) = self.audio_pts else { return 0.0 };
+        let v = self.video_pts.or(self.first_audio_pts).unwrap_or(a);
+        pts_diff(a, v) as f64 / 90_000.0
+    }
 }
 
 struct Session {
@@ -142,6 +210,8 @@ struct Session {
     child: Option<Child>,
     audio: Arc<Audio>,
     stopping: Arc<AtomicBool>,
+    /// The end of what ffmpeg printed (only errors), logged when it stops.
+    err_tail: Arc<Mutex<String>>,
 }
 
 pub struct Recorder {
@@ -167,6 +237,8 @@ pub struct Recorder {
     troubled: AtomicBool,
     /// The graphics driver was reset (gpu.rs), so the recorder's ffmpeg was stopped on purpose.
     gpu_reset: AtomicBool,
+    /// The video stopped while the audio carried on (see VIDEO_GONE_SECS), so ffmpeg was stopped on purpose.
+    video_gone: AtomicBool,
     /// Something to tell someone who may be in a game (kind, title, line), taken by rec_app for the corner pop-up.
     notice: Mutex<Option<(String, String, String)>>,
 }
@@ -180,6 +252,12 @@ pub(crate) fn retry_delay(failures: u32) -> Option<std::time::Duration> {
 
 /// A recorder that ran at least this long before stopping was working: its restarts start counting afresh.
 const RAN_FINE_SECS: u64 = 60;
+
+/// ": what ffmpeg said" for a log line, or nothing when it said nothing.
+fn said(tail: &str) -> String {
+    let t = tail.trim();
+    if t.is_empty() { String::new() } else { format!(": {t}") }
+}
 
 static ENCODER: OnceLock<String> = OnceLock::new();
 
@@ -325,6 +403,7 @@ impl Recorder {
             failures: AtomicU32::new(0),
             troubled: AtomicBool::new(false),
             gpu_reset: AtomicBool::new(false),
+            video_gone: AtomicBool::new(false),
             notice: Mutex::new(None),
         })
     }
@@ -346,12 +425,18 @@ impl Recorder {
     /// The graphics driver was reset: the capture is dead even if ffmpeg hasn't noticed. Stop ffmpeg, so the usual
     /// restart (see `start`) takes over. Returns false when there's no recorder running to restart.
     pub fn on_gpu_reset(&self) -> bool {
+        self.kill_ffmpeg(&self.gpu_reset)
+    }
+
+    /// Stop the running ffmpeg, saying why in `reason` first, so the usual restart (see `start`) takes over. False
+    /// when there's none running (already gone: it's waiting to retry).
+    fn kill_ffmpeg(&self, reason: &AtomicBool) -> bool {
         let mut sess = self.session.lock().unwrap();
         let Some(child) = sess.as_mut().and_then(|s| s.child.as_mut()) else { return false };
         if !matches!(child.try_wait(), Ok(None)) {
-            return false; // already gone: it's waiting to retry
+            return false;
         }
-        self.gpu_reset.store(true, Ordering::SeqCst);
+        reason.store(true, Ordering::SeqCst);
         let _ = child.kill();
         true
     }
@@ -375,6 +460,8 @@ impl Recorder {
     /// Start (or restart) the buffer. `mon` is the capture monitor's native size.
     pub fn start(self: &Arc<Self>, tools: &Tools, cfg: &RecorderSettings, mon: (u32, u32), on_change: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
         self.halt();
+        // The last ffmpeg may have been stopped for its video after someone else had stopped it: not this one's.
+        self.video_gone.store(false, Ordering::SeqCst);
         self.set_state("starting", None);
         *self.cfg.lock().unwrap() = cfg.clone();
         on_change();
@@ -454,11 +541,12 @@ impl Recorder {
         let stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let stopping = Arc::new(AtomicBool::new(false));
-        *self.session.lock().unwrap() = Some(Session { id, child: Some(child), audio: audio.clone(), stopping: stopping.clone() });
-        *self.started_at.lock().unwrap() = Some(Instant::now());
-
         let err_tail = Arc::new(Mutex::new(String::new()));
         let tail2 = err_tail.clone();
+        *self.session.lock().unwrap() =
+            Some(Session { id, child: Some(child), audio: audio.clone(), stopping: stopping.clone(), err_tail: err_tail.clone() });
+        *self.started_at.lock().unwrap() = Some(Instant::now());
+
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
@@ -489,10 +577,16 @@ impl Recorder {
                     return;
                 }
                 let gpu_reset = me.gpu_reset.swap(false, Ordering::SeqCst);
-                let tail = err_tail.lock().unwrap().clone();
+                let video_gone = me.video_gone.swap(false, Ordering::SeqCst);
+                // Taken, so the restart's halt doesn't log it a second time.
+                let tail = std::mem::take(&mut *err_tail.lock().unwrap());
                 let last = tail.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("ffmpeg stopped").to_string();
-                let why = if gpu_reset { " (graphics driver reset)" } else { "" };
-                util::log("error", &format!("recorder stopped unexpectedly{why}: {tail}"));
+                if video_gone {
+                    util::log("warn", &format!("recorder: the video stopped but the audio carried on (its monitor switched off or unplugged?), restarting{}", said(&tail)));
+                } else {
+                    let why = if gpu_reset { " (graphics driver reset)" } else { "" };
+                    util::log("error", &format!("recorder stopped unexpectedly{why}{}", said(&tail)));
+                }
                 let current = |me: &Recorder| me.session.lock().unwrap().as_ref().map(|s| s.id) == Some(id);
                 if !current(&me) {
                     return; // turned off or started again meanwhile
@@ -549,12 +643,14 @@ impl Recorder {
         let mut buf = vec![0u8; TS * 1024];
         let mut carry: Vec<u8> = Vec::with_capacity(TS * 1100);
         let mut announced = false;
+        let mut stopped = false;
         loop {
             let n = match out.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
             carry.extend_from_slice(&buf[..n]);
+            let now = util::now_ms();
             let mut i = 0;
             let mut ring = self.ring.lock().unwrap();
             while i + TS <= carry.len() {
@@ -562,12 +658,18 @@ impl Recorder {
                     i += 1; // lost sync; skip until the next sync byte
                     continue;
                 }
-                ring.push_packet(&carry[i..i + TS]);
+                ring.push_packet(&carry[i..i + TS], now);
                 i += TS;
             }
             let has_chunk = !ring.chunks.is_empty();
+            let lag = ring.video_lag_secs();
             drop(ring);
             carry.drain(..i);
+            // The capture ended but ffmpeg carries on with the audio alone, and would for hours: restart it (the
+            // reader thread in `start` does, once ffmpeg is gone).
+            if lag > VIDEO_GONE_SECS && !stopped {
+                stopped = self.kill_ffmpeg(&self.video_gone);
+            }
             if has_chunk && !announced {
                 announced = true;
                 self.set_state("on", None);
@@ -585,6 +687,7 @@ impl Recorder {
         self.troubled.store(false, Ordering::SeqCst);
         self.failures.store(0, Ordering::SeqCst);
         self.gpu_reset.store(false, Ordering::SeqCst);
+        self.video_gone.store(false, Ordering::SeqCst);
         *self.notice.lock().unwrap() = None;
         self.halt();
     }
@@ -599,6 +702,11 @@ impl Recorder {
                 let _ = c.wait();
             }
             s.audio.shutdown();
+            // Stopped on purpose, but ffmpeg may have been in trouble already (it prints only errors): keep a trace.
+            let tail = s.err_tail.lock().unwrap().clone();
+            if !tail.trim().is_empty() {
+                util::log("warn", &format!("recorder stopped; ffmpeg had said{}", said(&tail)));
+            }
         }
         let mut ring = self.ring.lock().unwrap();
         *ring = Ring::default();
@@ -672,16 +780,10 @@ impl Recorder {
         let now = util::now_ms();
         let (parts, first_wall, pat, pmt) = {
             let ring = self.ring.lock().unwrap();
-            if ring.chunks.is_empty() {
+            let Some((parts, first_wall)) = ring.parts_from(now.saturating_sub((secs * 1000.0) as u64)) else {
                 return Err("Nothing buffered yet; try again in a second.".into());
-            }
-            let start_wall = now.saturating_sub((secs * 1000.0) as u64);
-            let idx = ring.chunks.iter().rposition(|c| c.wall_ms <= start_wall).unwrap_or(0);
-            let mut parts: Vec<Arc<Vec<u8>>> = ring.chunks.iter().skip(idx).map(|c| c.data.clone()).collect();
-            if !ring.cur.is_empty() {
-                parts.push(Arc::new(ring.cur.clone()));
-            }
-            (parts, ring.chunks[idx].wall_ms, ring.pat.clone(), ring.pmt.clone())
+            };
+            (parts, first_wall, ring.pat.clone(), ring.pmt.clone())
         };
         let (Some(pat), Some(pmt)) = (pat, pmt) else { return Err("The stream isn't ready yet.".into()) };
         let duration = now.saturating_sub(first_wall) as f64 / 1000.0;
@@ -1002,5 +1104,161 @@ mod tests {
         assert!(r.take_notice().is_none());
         assert!(!r.troubled.load(Ordering::SeqCst));
         assert_eq!(r.failures.load(Ordering::SeqCst), 0);
+    }
+
+    const AUDIO_PID: u16 = 0x101;
+
+    /// A TS packet starting a PES (stream id `sid`) with this PTS; `key` marks a video keyframe like ffmpeg does.
+    fn pes(pid: u16, sid: u8, pts: u64, key: bool) -> [u8; TS] {
+        let mut p = [0xffu8; TS];
+        p[0] = 0x47;
+        p[1] = 0x40 | ((pid >> 8) as u8 & 0x1f);
+        p[2] = pid as u8;
+        let off = if key {
+            p[3] = 0x30; // adaptation field + payload
+            p[4] = 1;
+            p[5] = 0x40; // random access
+            6
+        } else {
+            p[3] = 0x10;
+            4
+        };
+        let pts_bytes = [
+            0x21 | ((pts >> 29) as u8 & 0x0e),
+            (pts >> 22) as u8,
+            0x01 | ((pts >> 14) as u8 & 0xfe),
+            (pts >> 7) as u8,
+            0x01 | ((pts << 1) as u8 & 0xfe),
+        ];
+        p[off..off + 9].copy_from_slice(&[0, 0, 1, sid, 0, 0, 0x80, 0x80, 5]);
+        p[off + 9..off + 14].copy_from_slice(&pts_bytes);
+        p
+    }
+
+    #[test]
+    fn pts_are_read_from_pes_headers_and_compared_across_the_wrap() {
+        for pts in [0u64, 90_000, (1 << 33) - 1, 0x1_2345_6789] {
+            assert_eq!(pes_pts(&pes(VIDEO_PID, 0xE0, pts, true)), Some((0xE0, pts)));
+            assert_eq!(pes_pts(&pes(AUDIO_PID, 0xC0, pts, false)), Some((0xC0, pts)));
+        }
+        let mut cont = pes(VIDEO_PID, 0xE0, 5, false);
+        cont[1] &= !0x40; // the rest of a frame: no PES header
+        assert_eq!(pes_pts(&cont), None);
+        assert_eq!(pts_diff(90_000, 0), 90_000);
+        assert_eq!(pts_diff(0, 90_000), -90_000);
+        assert_eq!(pts_diff(45_000, (1 << 33) - 45_000), 90_000, "just past the 26.5 h wrap");
+    }
+
+    /// `secs` of recording from `from_s` on: 60 fps video (a keyframe a second) and audio, as ffmpeg interleaves them.
+    fn record(ring: &mut Ring, from_s: u64, secs: u64, wall0: u64) {
+        for f in from_s * 60..(from_s + secs) * 60 {
+            let pts = f * 1500;
+            let now = wall0 + f * 1000 / 60;
+            ring.push_packet(&pes(VIDEO_PID, 0xE0, pts, f % 60 == 0), now);
+            if f % 12 == 0 {
+                ring.push_packet(&pes(AUDIO_PID, 0xC0, pts, false), now);
+            }
+        }
+    }
+
+    /// What happened on 28 Nov: the monitor switched off, its capture ended and ffmpeg carried on with the audio for
+    /// 4 h 49 min, all of it kept (chunks only ended at keyframes) and saved as one clip. Now the audio leaves the ring
+    /// in chunks of at most MAX_CHUNK_MS, a clip is at most that much longer than asked for, and the video is missed
+    /// within VIDEO_GONE_SECS.
+    #[test]
+    fn audio_without_video_is_noticed_and_never_piles_up() {
+        let wall0 = 1_000_000;
+        let mut ring = Ring { keep_ms: 61_500, ..Ring::default() };
+        record(&mut ring, 0, 60, wall0);
+        assert!(ring.video_lag_secs() < 0.5, "{}", ring.video_lag_secs());
+        let (bytes_before, chunks_before) = (ring.bytes, ring.chunks.len());
+        // Then only audio, five packets a second, for five hours.
+        let mut gone_after = None;
+        for i in 0..5 * 3600 * 5u64 {
+            let t_ms = 60_000 + i * 200;
+            ring.push_packet(&pes(AUDIO_PID, 0xC0, t_ms * 90, false), wall0 + t_ms);
+            if gone_after.is_none() && ring.video_lag_secs() > VIDEO_GONE_SECS {
+                gone_after = Some(i * 200);
+            }
+        }
+        let gone_after = gone_after.expect("the missing video is noticed");
+        assert!(gone_after <= (VIDEO_GONE_SECS * 1000.0) as u64 + 500, "noticed after {gone_after} ms");
+        assert!(ring.bytes <= bytes_before, "the ring didn't grow: {} > {bytes_before} bytes", ring.bytes);
+        assert!(ring.chunks.len() <= chunks_before, "{} chunks", ring.chunks.len());
+        let now = wall0 + 60_000 + 5 * 3600 * 1000;
+        let (_, first) = ring.parts_from(now - 60_000).unwrap();
+        let clip_ms = now - first;
+        assert!((60_000..=60_000 + MAX_CHUNK_MS + 200).contains(&clip_ms), "a 60 s clip spans {clip_ms} ms");
+    }
+
+    /// Normal recording: chunks start at keyframes, a 60 s clip is 60–61 s, and the video is never missed.
+    #[test]
+    fn steady_recording_keeps_keyframe_chunks_and_its_video() {
+        let wall0 = 5_000_000;
+        let mut ring = Ring { keep_ms: 61_500, ..Ring::default() };
+        record(&mut ring, 0, 180, wall0);
+        assert!(ring.video_lag_secs().abs() < 0.5);
+        assert!(ring.chunks.iter().all(|c| c.data[0] == 0x47 && c.data[3] == 0x30), "every chunk starts at a keyframe");
+        assert!((61..=63).contains(&ring.chunks.len()), "{} chunks of a second", ring.chunks.len());
+        let now = wall0 + 180_000;
+        let (parts, first) = ring.parts_from(now - 60_000).unwrap();
+        assert!((60_000..=61_000).contains(&(now - first)), "{} ms", now - first);
+        assert_eq!(parts.len(), 60, "a chunk a second, the last one still filling");
+    }
+
+    /// Run ffmpeg with an MPEG-TS on stdout through a Ring as the recorder does; the largest audio lead seen. None
+    /// without ffmpeg (CI runs the tests before FFmpeg is staged).
+    fn largest_lead(args: &str) -> Option<f64> {
+        let Some(tools) = crate::ffmpeg::locate() else {
+            eprintln!("no ffmpeg here: skipped");
+            return None;
+        };
+        let mut child = tools
+            .ffmpeg_cmd()
+            .args(["-v", "error"])
+            .args(args.split(' '))
+            .args(["-f", "mpegts", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let mut ring = Ring { keep_ms: 61_500, ..Ring::default() };
+        let (mut buf, mut carry, mut worst) = (vec![0u8; TS * 64], Vec::new(), f64::MIN);
+        loop {
+            let n = match out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            carry.extend_from_slice(&buf[..n]);
+            let whole = carry.len() / TS * TS;
+            for p in carry[..whole].chunks(TS) {
+                ring.push_packet(p, util::now_ms());
+            }
+            carry.drain(..whole);
+            worst = worst.max(ring.video_lag_secs());
+        }
+        let _ = child.wait();
+        Some(worst)
+    }
+
+    /// Real-time audio and encoders every ffmpeg build has, after a video input given first.
+    const LIVE_AUDIO: &str = "-re -f lavfi -i sine=r=48000 -map 0:v -map 1:a -c:v mpeg2video -g 30 -c:a aac -copyts";
+
+    /// The real thing, with ffmpeg: when the video ends (a capture whose monitor switched off), ffmpeg carries on with
+    /// the audio, which pulls ahead.
+    #[test]
+    fn ffmpeg_pulls_the_audio_ahead_when_the_video_ends() {
+        let Some(lead) = largest_lead(&format!("-f lavfi -i testsrc2=s=160x90:r=30:d=2 {LIVE_AUDIO} -t 9")) else { return };
+        assert!(lead > VIDEO_GONE_SECS + 1.0, "audio only {lead:.2} s ahead after the video ended");
+    }
+
+    /// When the video only pauses (a still screen: Windows sends no frames; here for 8 s, longer than VIDEO_GONE_SECS),
+    /// ffmpeg holds the audio back to wait for it, so a still screen is never taken for an ended capture.
+    #[test]
+    fn ffmpeg_holds_the_audio_back_while_the_video_pauses() {
+        let paused = "-f lavfi -i testsrc2=s=160x90:r=30:d=5,setpts=PTS+if(gte(T\\,3)\\,8/TB\\,0),realtime";
+        let Some(lead) = largest_lead(&format!("{paused} {LIVE_AUDIO} -t 13")) else { return };
+        assert!(lead < 1.0, "audio {lead:.2} s ahead during a still screen");
     }
 }
