@@ -16,6 +16,10 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.1', date: '2026-12-02', title: 'A sharper icon', items: [
+    { kind: 'improved', text: 'The icon’s corners are cut like the website’s buttons', more: 'If Backtrack is pinned to your taskbar, Windows may show the old icon there until you restart your PC.' },
+    { kind: 'improved', text: 'The Backtrack name in the title bar is as tall as the logo' },
+  ] },
   { version: '0.5.0', date: '2026-12-02', title: 'A new look', items: [
     { kind: 'improved', text: 'A new look', more: 'Backtrack is orange now, with a new icon, to match its website. Everything is still where it was.', highlight: true },
     { kind: 'improved', text: 'The mic track is lavender', more: 'So it can’t be mistaken for the orange game track, or for the blue voice track.' },
