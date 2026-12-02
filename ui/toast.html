@@ -10,7 +10,7 @@
      any animation over a game makes the page draw at the monitor's refresh rate, 360 times a second here. */
   :root {
     --bg: rgba(18, 21, 26, .94); --line: rgba(255, 255, 255, .08); --text: #eef1f4; --muted: #a3acb6;
-    --ok: #2bd9b8; --ok-ink: #03211b; --warn: #f2b04c; --err: #ff6b78; --mark: #ff7ac6;
+    --ok: #d66800; --ok-ink: #140900; --warn: #f2b04c; --err: #ff6b78; --mark: #ff7ac6;
   }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
     font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -29,7 +29,7 @@
   .t.mark .ic { background: var(--mark); color: #2a0019; }
   .t.info .ic { background: #2a3038; color: var(--text); }
   /* "Backtrack updated": its own look (an outlined tile and a spark), so it can never pass for "Clip saved"'s solid tick */
-  .t.update .ic { background: rgba(43, 217, 184, .1); color: var(--ok); box-shadow: inset 0 0 0 1.5px rgba(43, 217, 184, .55); }
+  .t.update .ic { background: rgba(214, 104, 0, .12); color: var(--ok); box-shadow: inset 0 0 0 1.5px rgba(214, 104, 0, .66); }
   svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .tx { min-width: 0; }
   b { display: block; font-size: 14px; font-weight: 650; letter-spacing: .1px; }

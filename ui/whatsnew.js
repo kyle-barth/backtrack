@@ -16,6 +16,10 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.0', date: '2026-12-02', title: 'A new look', items: [
+    { kind: 'improved', text: 'A new look', more: 'Backtrack is orange now, with a new icon, to match its website. Everything is still where it was.', highlight: true },
+    { kind: 'improved', text: 'The mic track is lavender', more: 'So it can’t be mistaken for the orange game track, or for the blue voice track.' },
+  ] },
   { version: '0.4.10', date: '2026-11-30', title: 'Keeps recording when a monitor switches off', items: [
     { kind: 'fixed', text: 'Switching a monitor off no longer leaves clips with no picture', more: 'The replay buffer used to carry on with sound alone, so a clip saved afterwards could be hours long with nothing to see. Now recording starts again by itself, and goes back to that monitor when you switch it on.', highlight: true },
     { kind: 'improved', text: 'A clip is never much longer than your replay buffer', more: 'Even if recording goes wrong, a saved clip stays about the length you set.' },

@@ -1659,7 +1659,7 @@ function renderModal(){
     const th=e.thresholds,maxS=Math.max(th[4].maxDur*1.16,e.dur*1.08);
     const bounds=[0,...th.map(t=>Math.min(t.maxDur,maxS)),maxS];
     const names=['1080p60','1080p30','720p60','720p30','480p30','Too long'];
-    const cols=['#2bd9b8','#35c7a5','#7fd28a','#e9c25a','#f39150','#ff5d6c'];
+    const cols=['#3fdc8f','#62d685','#9cd27a','#e9c25a','#f39150','#ff5d6c'];   // best to worst: starts at the ok green, not the brand
     const idx=LADDER.indexOf(e.tier),zi=Math.min(idx,5);
     // a block only gets its label when the text plus 8 px fits (UX review r2 #8); the rest keep a tooltip
     const barW=Math.max(200,(lad.clientWidth||560)-32-10);
