@@ -1,4 +1,4 @@
-//! Export a trimmed range so it fits a size limit (Discord's 10 MB by default), entirely locally with ffmpeg.
+//! Export a trimmed range so it fits a size limit (Discord's free 20 MB by default), entirely locally with ffmpeg.
 //!
 //! Maths mirror the UI's `estimate()`: target = limit × 0.95, audio 128 kbps (96 when tight), video gets the
 //! rest, and the resolution/fps tier comes from the ladder. Encoding is two-pass libx264, which lands very
@@ -15,6 +15,10 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
+
+/// Discord's upload limit without Nitro (10 MB until August 2026), used when a request names no limit. app.js has
+/// the same number as DISCORD_FREE_MB.
+pub const DISCORD_FREE_MB: f64 = 20.0;
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -182,7 +186,7 @@ pub fn plan(clip: &Clip, dur: f64, preset: &str, limit_mb: Option<f64>, frame: F
     let src_fps = clip.fps.round().max(1.0) as u32;
     let src_h = if frame == Frame::Original { clip.height } else { even(clip.height as f64 * crop_h.clamp(MIN_CROP_H, 1.0)) };
     let sel_mb = clip.size_bytes as f64 / 1e6 / clip.duration.max(0.1) * dur;
-    let limit = if preset == "orig" { None } else { limit_mb.filter(|l| *l > 0.0).or(Some(10.0)) };
+    let limit = if preset == "orig" { None } else { limit_mb.filter(|l| *l > 0.0).or(Some(DISCORD_FREE_MB)) };
     if preset == "orig" || (limit.map_or(false, |l| sel_mb <= l * 0.95) && frame == Frame::Original) {
         return Plan {
             mode: Mode::Copy,
@@ -195,7 +199,7 @@ pub fn plan(clip: &Clip, dur: f64, preset: &str, limit_mb: Option<f64>, frame: F
             limit_bytes: limit.map(|l| l * 1e6),
         };
     }
-    let limit = limit.unwrap_or(10.0);
+    let limit = limit.unwrap_or(DISCORD_FREE_MB);
     let target_mb = limit * 0.95;
     let total = target_mb * 8000.0 / dur;
     let mut ak = 128.0;
@@ -531,20 +535,32 @@ mod tests {
     #[test]
     fn ladder_matches_the_ui() {
         let c = rl_clip();
-        let p = plan(&c, 24.0, "d10", Some(10.0), Frame::Original, 1.0);
+        let p = plan(&c, 24.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!(p.mode, Mode::Encode);
         assert_eq!((p.width, p.height, p.fps), (1280, 720, 60)); // 24 s → ≈3.0 Mbps → 720p60
-        let p = plan(&c, 58.0, "d10", Some(10.0), Frame::Original, 1.0);
+        let p = plan(&c, 58.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!((p.width, p.height, p.fps), (854, 480, 30)); // 58 s → ≈1.2 Mbps → 480p30
         assert_eq!(p.audio_kbps, 96.0);
-        let p = plan(&c, 10.0, "d10", Some(10.0), Frame::Original, 1.0);
+        let p = plan(&c, 10.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!((p.width, p.height, p.fps), (1920, 1080, 60));
-        let p = plan(&c, 24.0, "d10", Some(10.0), Frame::Vertical, 1.0);
+        let p = plan(&c, 24.0, "custom", Some(10.0), Frame::Vertical, 1.0);
         assert_eq!((p.width, p.height), (720, 1280));
-        let p = plan(&c, 2.0, "d10", Some(10.0), Frame::Original, 1.0);
+        let p = plan(&c, 2.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!(p.mode, Mode::Copy);
         let p = plan(&c, 24.0, "orig", None, Frame::Original, 1.0);
         assert_eq!(p.mode, Mode::Copy);
+    }
+
+    /// Discord's free tier (the d20 preset, and any request without a limit) is 20 MB: the same 24 s gets twice the
+    /// budget it had at 10 MB, which lifts it from 720p60 to 1080p60.
+    #[test]
+    fn discord_free_is_20_mb() {
+        let c = rl_clip();
+        for p in [plan(&c, 24.0, "d20", Some(20.0), Frame::Original, 1.0), plan(&c, 24.0, "d20", None, Frame::Original, 1.0)] {
+            assert_eq!(p.target_bytes, Some(20.0 * 0.95 * 1e6));
+            assert_eq!(p.limit_bytes, Some(20e6));
+            assert_eq!((p.width, p.height, p.fps), (1920, 1080, 60)); // 24 s → ≈6.2 Mbps → 1080p60
+        }
     }
 
     /// An ultrawide clip (3440×1440) exports whole in its own 21:9 shape, or as a 16:9 crop placed over the
@@ -558,18 +574,18 @@ mod tests {
         assert_eq!(Frame::of("16:9", &rl_clip()), Frame::Original, "a 16:9 clip is 16:9 already");
         assert_eq!(Frame::of("16:9", &Clip { width: 2560, height: 1080, ..rl_clip() }), Frame::Wide);
 
-        let p = plan(&uw, 24.0, "d10", Some(10.0), Frame::Original, 1.0);
+        let p = plan(&uw, 24.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!((p.width, p.height), (1720, 720));
-        let p = plan(&uw, 24.0, "d10", Some(10.0), Frame::Wide, 1.0);
+        let p = plan(&uw, 24.0, "custom", Some(10.0), Frame::Wide, 1.0);
         assert_eq!((p.width, p.height, p.mode), (1280, 720, Mode::Encode));
-        let p = plan(&uw, 2.0, "d10", Some(10.0), Frame::Wide, 1.0);
+        let p = plan(&uw, 2.0, "custom", Some(10.0), Frame::Wide, 1.0);
         assert_eq!(p.mode, Mode::Encode, "small enough to copy, but a crop has to be encoded");
         let chain = video_chain(&uw, &p, Frame::Wide, Crop::new(0.25, 0.5, 1.0));
         assert!(
             chain.starts_with("[0:v:0]crop=w=trunc(ih*1.0000*16/9/2)*2:h=trunc(ih*1.0000/2)*2:x=(iw-ow)*0.2500:y=(ih-oh)*0.5000,scale="),
             "{chain}"
         );
-        let chain = video_chain(&uw, &plan(&uw, 24.0, "d10", Some(10.0), Frame::Original, 1.0), Frame::Original, Crop::new(0.25, 0.5, 1.0));
+        let chain = video_chain(&uw, &plan(&uw, 24.0, "custom", Some(10.0), Frame::Original, 1.0), Frame::Original, Crop::new(0.25, 0.5, 1.0));
         assert!(!chain.contains("crop"), "{chain}");
     }
 
@@ -580,9 +596,9 @@ mod tests {
     fn a_smaller_crop_frames_a_game_in_a_window() {
         let uw = Clip { width: 3440, height: 1440, ..rl_clip() };
         // 1720 px wide at 16:9 is 967.5 px tall: 0.672 of 1440
-        let p = plan(&uw, 10.0, "d10", Some(10.0), Frame::Wide, 0.672);
+        let p = plan(&uw, 10.0, "custom", Some(10.0), Frame::Wide, 0.672);
         assert_eq!((p.width, p.height), (1720, 968), "1080p tier, but only 968 px tall to keep");
-        let p = plan(&uw, 24.0, "d10", Some(10.0), Frame::Wide, 0.672);
+        let p = plan(&uw, 24.0, "custom", Some(10.0), Frame::Wide, 0.672);
         assert_eq!((p.width, p.height), (1280, 720));
         let chain = video_chain(&uw, &p, Frame::Wide, Crop::new(0.0, 0.5, 0.672));
         assert!(chain.contains("crop=w=trunc(ih*0.6720*16/9/2)*2:h=trunc(ih*0.6720/2)*2:x=(iw-ow)*0.0000:y=(ih-oh)*0.5000"), "{chain}");

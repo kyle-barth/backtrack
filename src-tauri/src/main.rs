@@ -806,7 +806,7 @@ mod e2e {
         let job = Job::default();
         let ctx = export::ExportCtx { tools: &tools, clip, out_dir: out_dir.clone(), job: &job };
         let edits = clip.edits.clone().unwrap_or(Edits { in_t: 24.0, out_t: 48.0, ..Edits::default() });
-        for (preset, limit, canvas) in [("d10", Some(10.0), "16:9"), ("d10", Some(10.0), "9:16")] {
+        for (preset, limit, canvas) in [("d20", Some(20.0), "16:9"), ("d20", Some(20.0), "9:16")] {
             let req = ExportRequest {
                 clip_id: clip.id.clone(), start: edits.in_t, end: edits.out_t, preset: preset.into(), limit_mb: limit,
                 canvas: canvas.into(), crop_x: 0.5, crop_y: 0.5, crop_h: 1.0,
@@ -822,8 +822,8 @@ mod e2e {
             println!("{preset} {canvas}: {:.2} MB {}x{}@{} v={}k a={}k mode={} in {:.1}s (plan v={}k) last%={last}",
                 res.size_bytes as f64 / 1e6, res.width, res.height, res.fps, res.video_kbps, res.audio_kbps, res.mode,
                 res.elapsed_sec, plan.video_kbps);
-            assert!(res.size_bytes as f64 <= 10e6, "over 10 MB");
-            assert!(res.size_bytes as f64 >= 8.0e6, "wasted the budget");
+            assert!(res.size_bytes as f64 <= 20e6, "over 20 MB");
+            assert!(res.size_bytes as f64 >= 16.0e6, "wasted the budget");
             let probe = tools.ffprobe_cmd().args(["-v", "error", "-show_entries", "stream=codec_name,width,height,r_frame_rate:format=duration", "-of", "compact"]).arg(&res.path).output().unwrap();
             println!("{}", String::from_utf8_lossy(&probe.stdout));
         }

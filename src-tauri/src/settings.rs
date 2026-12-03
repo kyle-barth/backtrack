@@ -126,7 +126,7 @@ impl Default for Settings {
         Settings {
             clip_dirs: if gg.is_dir() { vec![gg.to_string_lossy().into_owned()] } else { vec![] },
             export_dir: videos.join("Backtrack").join("Exports").to_string_lossy().into_owned(),
-            default_preset: "d10".into(),
+            default_preset: "d20".into(),
             custom_mb: 25.0,
             auto_copy: true,
             quick_len: 20.0,
@@ -158,8 +158,12 @@ impl Settings {
         if self.export_dir.trim().is_empty() {
             self.export_dir = Settings::default().export_dir;
         }
-        if !["d10", "d50", "d500", "orig", "custom"].contains(&self.default_preset.as_str()) {
-            self.default_preset = "d10".into();
+        // "d10" was Discord's free tier until Discord raised it from 10 to 20 MB (August 2026): it follows the tier.
+        if self.default_preset == "d10" {
+            self.default_preset = "d20".into();
+        }
+        if !["d20", "d50", "d500", "orig", "custom"].contains(&self.default_preset.as_str()) {
+            self.default_preset = "d20".into();
         }
         if !(self.custom_mb > 0.5) {
             self.custom_mb = 25.0;
@@ -196,5 +200,17 @@ mod tests {
         assert!(r.auto_update, "new setting: on by default");
         assert_eq!(r.hotkeys.save, "Alt+S", "missing hotkeys fall back to the defaults");
         assert_eq!(s.clip_dirs, vec!["D:\\Clips".to_string()]);
+    }
+
+    /// Discord's free upload limit went from 10 to 20 MB: a default of the old free tier moves to the new one, and
+    /// anything unknown falls back to it.
+    #[test]
+    fn the_free_discord_size_moves_to_20_mb() {
+        assert_eq!(Settings::default().default_preset, "d20");
+        for (saved, now) in [("d10", "d20"), ("d50", "d50"), ("d500", "d500"), ("orig", "orig"), ("custom", "custom"), ("d25", "d20")] {
+            let mut s: Settings = serde_json::from_str(&format!(r#"{{"defaultPreset":"{saved}"}}"#)).unwrap();
+            s.normalize();
+            assert_eq!(s.default_preset, now, "saved {saved}");
+        }
     }
 }

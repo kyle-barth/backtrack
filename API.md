@@ -48,14 +48,14 @@ type Clip = {
 };
 
 type ExportRecord = {
-  path: string; sizeBytes: number; preset: string;  // "d10" | "d50" | "d500" | "orig" | "custom" | "lossless"
+  path: string; sizeBytes: number; preset: string;  // "d20" | "d50" | "d500" | "orig" | "custom" | "lossless"; "d10" on exports from before Discord's free limit went to 20 MB
   width: number; height: number; fps: number; at: number /* ms epoch */;
 };
 
 type Settings = {
   clipDirs: string[];          // folders scanned for clips (default: %USERPROFILE%\Videos\SteelSeries Moments if it exists)
   exportDir: string;           // default: %USERPROFILE%\Videos\Backtrack\Exports
-  defaultPreset: "d10" | "d50" | "d500" | "orig" | "custom";
+  defaultPreset: "d20" | "d50" | "d500" | "orig" | "custom";  // default "d20"; a saved "d10" (the old free tier) becomes "d20"
   customMb: number;            // default 25
   autoCopy: boolean;           // copy the exported file to the clipboard when done (default true)
   quickLen: number;            // seconds for "Quick send" (default 20)
@@ -65,8 +65,8 @@ type Settings = {
 type ExportRequest = {
   clipId: string;
   start: number; end: number;            // seconds in the source clip
-  preset: "d10" | "d50" | "d500" | "orig" | "custom";
-  limitMb: number | null;                // the size limit (10/50/500/customMb); null for "orig"
+  preset: "d20" | "d50" | "d500" | "orig" | "custom";
+  limitMb: number | null;                // the size limit (20/50/500/customMb); null for "orig"; missing means 20
   canvas: "original" | "16:9" | "9:16";  // "16:9" crops a clip wider than 16:9 (otherwise it's the original frame)
   cropX: number; cropY: number;          // 0..1: where a crop sits in the room left over, across and down
   cropH: number;                         // 0.3..1: how much of the height a crop keeps; the export is never taller

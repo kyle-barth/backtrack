@@ -904,7 +904,7 @@ async function restoreMoved(mv){
 const MIN_SEL=1;
 /* film: the thumbnail the preview poster and filmstrip use, picked when the clip opens. A trimmed clip's thumbnail
    is its first trimmed frame, so it changes as you trim; the editor keeps the one it opened with. */
-const ed={clip:null,dur:1,inT:0,outT:1,t:0,playing:false,loop:true,snap:true,zoom:1,canvas:'original',cropX:.5,cropY:.5,cropH:1,preset:'d10',customMB:25,speed:1,tracks:[],markers:[],audio:[],gen:0,film:''};
+const ed={clip:null,dur:1,inT:0,outT:1,t:0,playing:false,loop:true,snap:true,zoom:1,canvas:'original',cropX:.5,cropY:.5,cropH:1,preset:'d20',customMB:25,speed:1,tracks:[],markers:[],audio:[],gen:0,film:''};
 const mixMem=new Map();   // per-clip volumes / mutes / canvas for this session (the contract has nowhere to save them)
 const tl={W:0,pps:1};
 const els={scroll:$('#tlScroll'),inner:$('#tlInner'),ruler:$('#ruler'),lanes:$('#lanes'),laneV:$('#laneV'),sel:$('#sel'),hIn:$('#hIn'),hOut:$('#hOut'),maskL:$('#maskL'),maskR:$('#maskR'),ph:$('#ph'),selLabel:$('#selLabel'),rulerSel:$('#rulerSel')};
@@ -1476,7 +1476,7 @@ function syncClipChrome(){
   renderActivity();syncFav();
 }
 function closeClip(){pause();flushSave();ed.gen++;unloadMedia();ed.clip=null;}
-const PRESET_LBL={d10:'Discord · 10 MB',d50:'Discord · 50 MB',d500:'Discord · 500 MB',orig:'Original quality',custom:'Custom size',lossless:'Trimmed copy · lossless'};
+const PRESET_LBL={d10:'Discord · 10 MB',d20:'Discord · 20 MB',d50:'Discord · 50 MB',d500:'Discord · 500 MB',orig:'Original quality',custom:'Custom size',lossless:'Trimmed copy · lossless'};
 function renderActivity(){
   const ex=ed.clip.exports||[];
   $('#actSum').textContent=ex.length?`${ex.length} export${ex.length>1?'s':''} · last ${ago(ex[0].at)}`:'Not shared yet';
@@ -1495,8 +1495,11 @@ const LADDER=[
   {k:0,res:480,fps:30,q:'Poor',lv:0},
 ];
 const COPY_AK=192;   // copy mode: video stream-copied, audio mixed to one AAC 192 kbps track
+// Discord's upload limit without Nitro: 10 MB until August 2026, now 20 (export.rs DISCORD_FREE_MB).
+// Exports made before then keep their 'd10' preset in a clip's history (PRESET_LBL).
+const DISCORD_FREE_MB=20;
 const PRESETS=[
-  {id:'d10',name:'Discord',sub:'Free upload limit',limit:()=>10,limitLbl:()=>'10 MB',tag:'Default'},
+  {id:'d20',name:'Discord',sub:'Free upload limit',limit:()=>DISCORD_FREE_MB,limitLbl:()=>`${DISCORD_FREE_MB} MB`,tag:'Default'},
   {id:'d50',name:'Discord Nitro Basic',sub:'50 MB upload limit',limit:()=>50,limitLbl:()=>'50 MB'},
   {id:'d500',name:'Discord Nitro',sub:'500 MB upload limit',limit:()=>500,limitLbl:()=>'500 MB'},
   {id:'orig',name:'Original quality',sub:'No re-encode · exact copy',limit:()=>null},
@@ -1513,7 +1516,7 @@ function estimate(pid=ed.preset,o={}){
   const copyMB=(c.videoKbps+COPY_AK)*dur/8000,selMB=MBof(c.sizeBytes)*dur/c.duration;
   const base={pid,dur,limit,srcK,vert,wide,srcRes,clip:c,selMB};
   if(pid==='orig'||(limit&&copyMB<=limit*.95&&!vert&&!wide)){
-    return Object.assign(base,{mode:'copy',size:copyMB,res:c.height,fps:srcFps,vk:c.videoKbps,ak:COPY_AK,q:'Original',lv:5,fits:limit?copyMB<=limit:copyMB<=10,encSec:Math.max(1,dur/40)});
+    return Object.assign(base,{mode:'copy',size:copyMB,res:c.height,fps:srcFps,vk:c.videoKbps,ak:COPY_AK,q:'Original',lv:5,fits:limit?copyMB<=limit:copyMB<=DISCORD_FREE_MB,encSec:Math.max(1,dur/40)});
   }
   const target=limit*.95;let total=target*8000/dur,ak=128,vk=total-ak;if(vk<1500){ak=96;vk=total-ak;}
   let capped=false;if(vk>20000){vk=20000;capped=true;}
@@ -1541,7 +1544,7 @@ function upgradeFor(e){
 }
 function advice(e){
   if(e.mode==='copy'){
-    if(e.pid==='orig'&&e.size>10)return {kind:'warn',icon:'alert',title:`${fmtMB(e.size)} is over Discord's free 10 MB limit`,text:'Fine with Nitro. To share without it, use the Discord · 10 MB preset.',fix:{label:'Use 10 MB',preset:'d10'}};
+    if(e.pid==='orig'&&e.size>DISCORD_FREE_MB)return {kind:'warn',icon:'alert',title:`${fmtMB(e.size)} is over Discord's free ${DISCORD_FREE_MB} MB limit`,text:`Fine with Nitro. To share without it, use the Discord · ${DISCORD_FREE_MB} MB preset.`,fix:{label:`Use ${DISCORD_FREE_MB} MB`,preset:'d20'}};
     return {kind:'ok',icon:'check-c',title:'No re-encode needed',text:`Your ${e.dur.toFixed(1)} s selection already fits, so the video is copied exactly (${tierLbl(e.res,e.fps)}) and the audio tracks are mixed into one.${e.vert||e.wide?' Original quality is an exact copy, so it stays in its original shape.':''}`};
   }
   if(e.lv<=1){const t=Math.floor(e.thresholds[2].maxDur);return {kind:e.lv===0?'bad':'warn',icon:'alert',title:e.lv===0?`Too long for ${fmtNum(e.limit)} MB`:`This will look blurry (${tierLbl(e.res,e.fps)})`,text:`${e.dur.toFixed(1)} s only gets ${fmtK(Math.max(0,e.vk))} at ${fmtNum(e.limit)} MB.${t>=1?` Trim to ${t} s or less for 720p60.`:' Pick a bigger size limit.'}`,fix:t>=1?{label:`Trim to ${t} s`,trim:t}:null};}
@@ -1550,7 +1553,7 @@ function advice(e){
   return {kind:'ok',icon:'check-c',title:'Sharpest it can be at this length',text:`${tierLbl(e.res,e.fps)} at ${fmtK(e.vk)}. This will look sharp in Discord.`};
 }
 function fitState(e){
-  if(e.mode==='copy'&&!e.fits)return ['bad','alert','Over 10 MB'];
+  if(e.mode==='copy'&&!e.fits)return ['bad','alert',`Over ${DISCORD_FREE_MB} MB`];
   if(e.mode==='copy')return ['ok','check','Fits'];
   if(e.lv===0)return ['bad','alert','Too long'];
   if(e.lv===1)return ['warn','alert','Low quality'];
@@ -1596,7 +1599,7 @@ function tipFor(e){
   if(S.settings&&!S.settings.ffmpegPath)return {kind:'bad',icon:'alert',html:`<b>FFmpeg not found</b> · exports won't work`};
   const a=advice(e);
   if(e.mode==='copy'){
-    if(a.fix)return {kind:'warn',icon:'alert',html:`<b>Over 10 MB</b> · needs Nitro`,fix:a.fix};
+    if(a.fix)return {kind:'warn',icon:'alert',html:`<b>Over ${DISCORD_FREE_MB} MB</b> · needs Nitro`,fix:a.fix};
     return {kind:'ok',icon:'check-c',html:`<b>No re-encode</b> · exact ${tierLbl(e.res,e.fps)} copy`};
   }
   if(e.lv<=1)return {kind:e.lv===0?'bad':'warn',icon:'alert',html:`<b>${e.lv===0?'Too long':'Low quality'}</b> · ${tierLbl(e.res,e.fps)}`,fix:a.fix};
@@ -1608,7 +1611,7 @@ function updateEstimates(){
   $$('#ecSeg [data-p]').forEach(b=>{const on=b.dataset.p===ed.preset;b.classList.toggle('on',on);b.setAttribute('aria-checked',on);});
   $('#ecSize').textContent=fmtMB(e.size);
   // say which limit this is in words ("free" alone read as free space / free of charge)
-  const tierName={d10:'Discord · no Nitro',d50:'Discord Nitro Basic',d500:'Discord Nitro'}[ed.preset]||'Custom limit',tierFull={d10:'Discord’s upload limit without Nitro',d50:'Discord Nitro Basic upload limit',d500:'Discord Nitro upload limit'}[ed.preset]||'Your custom size limit';
+  const tierName={d20:'Discord · no Nitro',d50:'Discord Nitro Basic',d500:'Discord Nitro'}[ed.preset]||'Custom limit',tierFull={d20:'Discord’s upload limit without Nitro',d50:'Discord Nitro Basic upload limit',d500:'Discord Nitro upload limit'}[ed.preset]||'Your custom size limit';
   const of=$('#ecOf');of.innerHTML=e.limit?`of ${fmtNum(e.limit)} MB<small>${tierName}</small>`:`no size limit<small>Original quality copy</small>`;of.dataset.tip=e.limit?tierFull:'Exact copy of your selection, no re-encode';
   const tp=tipFor(e),tip=$('#ecTip');tip.className='ec-tip '+tp.kind;hideGhost();
   const plan=tp.fix&&tp.fix.trim?planTrim(tp.fix.trim):null;
@@ -1618,7 +1621,7 @@ function updateEstimates(){
     // plan is recomputed on hover: the playhead may have moved since this card was drawn
     if(tp.fix.trim){fb.onmouseenter=fb.onfocus=()=>{const p=planTrim(tp.fix.trim);fb.dataset.tip=`${fmt(p.inT,1)} – ${fmt(p.outT,1)} · ${planWhy(p)}`;showGhost(tp.fix.trim);};fb.onmouseleave=fb.onblur=hideGhost;}}
   const [fk,fi,fl]=fitState(e);const fit=$('#ecFit');fit.className='fit '+fk;fit.innerHTML=ic(fi,'xs')+fl;
-  const lim=e.limit||10;$('#ecFill').style.width=Math.min(100,e.size/lim*100)+'%';$('#ecMeter').className='meter'+(fk==='bad'?' bad':fk==='warn'?' warn':'');
+  const lim=e.limit||DISCORD_FREE_MB;$('#ecFill').style.width=Math.min(100,e.size/lim*100)+'%';$('#ecMeter').className='meter'+(fk==='bad'?' bad':fk==='warn'?' warn':'');
   $('#ecSpec').textContent=e.mode==='copy'?`${tierLbl(e.res,e.fps)} · ${fmtK(e.vk)} · no re-encode`:`${tierLbl(e.res,e.fps)}${e.vert?' vertical':e.wide?' 16:9':''} · ${fmtK(e.vk)}`;
   // an odd height like 702p is the crop's own height: say so, so it doesn't read as a mistake
   $('#ecSpec').title=e.mode!=='copy'&&(e.vert||e.wide)&&e.tier&&e.res<Math.min(e.tier.res,e.clip.height)?`As tall as your crop (${e.res} px), so it's never upscaled`:'';
@@ -1645,7 +1648,7 @@ function renderModal(){
   $('#mSize').textContent=fmtMB(e.size);
   $('#mOf').textContent=e.limit?`of ${fmtNum(e.limit)} MB limit`:'no size limit';
   const [fk,fi,fl]=fitState(e);const b=$('#mBadge');b.className='badge '+fk;b.innerHTML=ic(fi,'xs')+(fk==='ok'?(e.limit?`Fits · ${(e.limit-e.size).toFixed(1)} MB spare`:'Fits Nitro'):fl);
-  const lim=e.limit||Math.max(10,e.size);$('#mFill').style.width=Math.min(100,e.size/lim*100)+'%';$('#mMeter').className='meter lg'+(fk==='bad'?' bad':fk==='warn'?' warn':'');
+  const lim=e.limit||Math.max(DISCORD_FREE_MB,e.size);$('#mFill').style.width=Math.min(100,e.size/lim*100)+'%';$('#mMeter').className='meter lg'+(fk==='bad'?' bad':fk==='warn'?' warn':'');
   $('#mScale').textContent=e.limit?`${fmtNum(e.limit)} MB limit`:`${fmtMB(lim)}`;
   const specs=e.mode==='copy'?
     [['Resolution',resLbl(e)],['Frame rate',e.fps+' fps'],['Video bitrate',fmtKfull(e.vk)],['Audio',`${COPY_AK} kbps AAC · mixed`],['Quality',`<span class="qbars" id="mQ"><i></i><i></i><i></i><i></i><i></i></span>Original`],['Export time',`≈ ${Math.round(e.encSec)} s · stream copy`]]:
@@ -1783,7 +1786,7 @@ function renderDone(){
   $('#dMeta').textContent=`${fmtMB(mb)} · MP4 · ${(+res.durationSec).toFixed(1)} s`;
   $('#dFacts').innerHTML=`<dt>Video</dt><dd>${res.width} × ${res.height} · ${res.fps} fps · ${fmtK(res.videoKbps)}${res.mode==='copy'?' · exact copy':''}</dd><dt>Audio</dt><dd>${c?mixLine(c,req.tracks):''}${res.audioKbps?` <span class="off">· ${res.audioKbps} kbps</span>`:''}</dd><dt>Part</dt><dd>${fmt(req.start)} → ${fmt(req.end)}${c?` of the ${fmtLen(c.duration)} clip`:''}</dd>`;
   $('#dSizeRow').textContent=lim?`${fmtMB(mb)} of ${fmtNum(lim)} MB`:fmtMB(mb);
-  const l=lim||Math.max(10,mb);$('#dFill').style.width=Math.min(100,mb/l*100)+'%';$('#dMeter').className='meter'+(over?' bad':'');
+  const l=lim||Math.max(DISCORD_FREE_MB,mb);$('#dFill').style.width=Math.min(100,mb/l*100)+'%';$('#dMeter').className='meter'+(over?' bad':'');
   // emphasis: when the file is already on the clipboard, Open Discord leads and Copy becomes "Copy again"
   const copied=!!res.copied;
   $('#clipBanner').hidden=!copied;
@@ -1840,7 +1843,7 @@ $$('[data-close]').forEach(b=>b.addEventListener('click',()=>go('editor')));
 $('#scrim').addEventListener('click',()=>{if($('#modal').dataset.view!=='progress')go('editor');});
 
 /* ================================================================== SETTINGS */
-const DEF_HINT={d10:'Discord free · 10 MB',d50:'Nitro Basic · 50 MB',d500:'Nitro · 500 MB',orig:'Original quality · no re-encode'};
+const DEF_HINT={d20:`Discord free · ${DISCORD_FREE_MB} MB`,d50:'Nitro Basic · 50 MB',d500:'Nitro · 500 MB',orig:'Original quality · no re-encode'};
 let setQ=Promise.resolve(),recLater=null;
 /* optimistic: the UI updates at once, save_settings confirms (and may normalise), failures roll back */
 function saveSettings(patch,okToast){
@@ -2539,7 +2542,7 @@ async function loadAll(){
     setClips(await BT.listClips());
   }catch(e){
     S.loadError=errMsg(e);BT.log('error','initial load failed: '+S.loadError);
-    if(!S.settings)S.settings={clipDirs:[],exportDir:'',defaultPreset:'d10',customMb:25,autoCopy:true,quickLen:20,ffmpegPath:''};
+    if(!S.settings)S.settings={clipDirs:[],exportDir:'',defaultPreset:'d20',customMb:25,autoCopy:true,quickLen:20,ffmpegPath:''};
   }
   S.loaded=true;route();
 }

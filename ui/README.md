@@ -97,7 +97,7 @@ I checked the real branch by running the UI against a fake `window.__TAURI__` th
   - **Save trimmed copy:** calls `save_trimmed_copy` and shows a toast with Show in folder.
   - **Quick send:** exports the planned range directly and lands on the done screen.
 - **Settings:**
-  - **Sharing & library:** export defaults (10/50/500/Custom/Original, custom MB, auto-copy, Quick send length) and clip folders (list with clip counts, Add via the folder picker, Open, remove with Undo). All save via `save_settings`. The FFmpeg status card shows the path or "not found".
+  - **Sharing & library:** export defaults (20/50/500/Custom/Original, custom MB, auto-copy, Quick send length) and clip folders (list with clip counts, Add via the folder picker, Open, remove with Undo). All save via `save_settings`. The FFmpeg status card shows the path or "not found".
   - **Capture:** live since phase 2, see below.
 - **Title bar:** `data-tauri-drag-region` sits on the bar and its non-interactive children, never on buttons. A mousedown fallback calls `startDragging()` for children that don't carry the attribute, and double-click toggles maximise. Minimise, maximise and close go through the bridge. The replay-buffer pill shows the recorder's real state (phase 2).
 

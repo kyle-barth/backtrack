@@ -196,7 +196,7 @@ function create(){
   const settings = {
     clipDirs: flags.has('empty') ? [] : flags.has('missing') ? ['D:\\Old drive\\SteelSeries Moments'] : mixedDrive ? [MOMENTS, 'D:\\Clips'] : [MOMENTS],
     exportDir: EXPORTS,
-    defaultPreset: 'd10',
+    defaultPreset: 'd20',
     customMb: 25,
     autoCopy: true,
     quickLen: 20,
@@ -408,7 +408,7 @@ function create(){
       const seen = new Set();
       settings.clipDirs = (s.clipDirs || []).filter(d => d && d.trim() && !seen.has(lower(d)) && seen.add(lower(d)));
       settings.exportDir = (s.exportDir || '').trim() || EXPORTS;
-      settings.defaultPreset = ['d10','d50','d500','orig','custom'].includes(s.defaultPreset) ? s.defaultPreset : 'd10';
+      settings.defaultPreset = ['d20','d50','d500','orig','custom'].includes(s.defaultPreset) ? s.defaultPreset : 'd20';
       settings.customMb = s.customMb > .5 ? +s.customMb : 25;
       settings.autoCopy = !!s.autoCopy;
       settings.quickLen = s.quickLen >= 3 ? +s.quickLen : 20;

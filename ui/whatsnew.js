@@ -16,6 +16,9 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.3', date: '2026-12-03', title: '20 MB for Discord', items: [
+    { kind: 'improved', text: 'Discord exports can be 20 MB now', more: 'Discord doubled its free upload limit, so clips you share without Nitro can be longer or sharper. Your default size moves from 10 MB to 20 MB.', go: '#settings-exports', goLabel: 'Open export settings', highlight: true },
+  ] },
   { version: '0.5.2', date: '2026-12-03', title: 'A Support button', items: [
     { kind: 'new', text: 'A Support button in the title bar', more: 'If you’d like to help keep Backtrack free. It opens the support page in your browser.' },
   ] },

@@ -77,7 +77,7 @@ The plain `cargo build` doesn't need FFmpeg staged: the bundle settings only app
 
 ```powershell
 cargo test                             # unit tests: export ladder, audio mix graph, date and keyframe parsing, performance guards
-cargo test -- --ignored --nocapture    # end to end on the clips in your own library: scan, waveform, two 10 MB exports
+cargo test -- --ignored --nocapture    # end to end on the clips in your own library: scan, waveform, two 20 MB exports
 cargo test colour -- --ignored --nocapture   # recorded colours match the screen (covers a monitor for ~10 s)
 cargo test frame_rate -- --ignored --nocapture --test-threads=1   # recordings don't drop frames (covers a monitor for ~2 min)
 cargo test probe -- --ignored          # the graphics-driver-reset probe (gpu.rs) works on this GPU
