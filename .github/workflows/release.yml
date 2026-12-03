@@ -166,7 +166,7 @@ jobs:
 
           Prefer a portable copy? Unzip **backtrack-v$env:VERSION-windows-x64.zip** anywhere and install FFmpeg yourself: ``winget install Gyan.FFmpeg.Essentials``
 
-          Needs Windows 11 (64-bit). The app isn't code-signed yet, so Windows SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
+          Needs Windows 10 (version 2004 or later) or Windows 11, 64-bit. The app isn't code-signed yet, so Windows SmartScreen may warn the first time: choose **More info**, then **Run anyway**.
 
           The installer includes FFmpeg 9.0.2 (GPLv3). Its licence and links to the source are in the ``ffmpeg`` folder where Backtrack is installed.
 

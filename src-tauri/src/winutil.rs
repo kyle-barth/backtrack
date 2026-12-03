@@ -1,5 +1,5 @@
 //! Small Win32 helpers for the recorder: which game is in front, local time, the "clip saved" chime,
-//! start-with-Windows, and the GPU's name.
+//! start-with-Windows, the GPU's name, and which Windows this is (what it can capture).
 
 use crate::util;
 use std::os::windows::process::CommandExt;
@@ -413,6 +413,55 @@ pub fn hide(hwnd: *mut core::ffi::c_void) {
     }
 }
 
+/// Windows' build number: 19041–19045 are Windows 10 version 2004–22H2, 22000 and up Windows 11; 0 if unknown.
+/// Read once from the registry (GetVersionEx answers by the app's manifest). BACKTRACK_WINDOWS_BUILD overrides
+/// it, to try the Windows 10 behaviour on a Windows 11 PC (see DEVELOPMENT.md).
+pub fn windows_build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let forced = std::env::var("BACKTRACK_WINDOWS_BUILD").ok().and_then(|v| v.trim().parse().ok());
+        let build = forced.unwrap_or_else(registry_build);
+        util::log("info", &format!("windows build {build}{}", if forced.is_some() { " (from BACKTRACK_WINDOWS_BUILD)" } else { "" }));
+        build
+    })
+}
+
+fn registry_build() -> u32 {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let name = wide("CurrentBuildNumber");
+    let mut buf = [0u16; 32];
+    let mut len = std::mem::size_of_val(&buf) as u32;
+    let rc = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len)
+    };
+    if rc != 0 {
+        return 0;
+    }
+    let chars = (len as usize / 2).min(buf.len());
+    String::from_utf16_lossy(&buf[..chars]).trim_end_matches('\0').trim().parse().unwrap_or(0)
+}
+
+/// Windows 11 (or a build we couldn't read, which is treated the same).
+pub fn windows_11() -> bool {
+    on_or_after(windows_build(), 22000)
+}
+
+/// Windows Graphics Capture can leave out its yellow border around what it captures (IsBorderRequired):
+/// Windows 11 and Server 2022 (build 20348). Before that, the border is always on screen while it captures.
+pub fn borderless_capture() -> bool {
+    on_or_after(windows_build(), 20348)
+}
+
+/// Per-app audio capture (process loopback), which the Game and Voice chat tracks need: Windows 10 version 2004 on.
+pub fn app_audio_capture() -> bool {
+    on_or_after(windows_build(), 19041)
+}
+
+fn on_or_after(build: u32, first: u32) -> bool {
+    build == 0 || build >= first
+}
+
 /// Add or remove Backtrack from HKCU\...\Run (per user, no admin needed).
 pub fn set_start_with_windows(on: bool) -> Result<(), String> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -439,6 +488,26 @@ mod tests {
 
     fn win(exe: &str, pid: u32) -> Foreground {
         Foreground { exe: exe.into(), title: String::new(), pid }
+    }
+
+    /// The build is read from the registry (this PC's, a real Windows build), and the features follow it:
+    /// Windows 10 2004–22H2 has per-app audio but no borderless capture; Windows 11 has both; unknown counts as new.
+    #[test]
+    fn windows_build_and_what_it_allows() {
+        assert!(registry_build() >= 10240, "read {}", registry_build());
+        for (build, audio, borderless, win11) in [
+            (18363, false, false, false), // Windows 10 1909
+            (19045, true, false, false),  // Windows 10 22H2
+            (20348, true, true, false),   // Server 2022
+            (22631, true, true, true),    // Windows 11 23H2
+            (0, true, true, true),        // couldn't read it
+        ] {
+            assert_eq!(
+                (on_or_after(build, 19041), on_or_after(build, 20348), on_or_after(build, 22000)),
+                (audio, borderless, win11),
+                "build {build}"
+            );
+        }
     }
 
     /// A player has FC in a window beside Discord. A clip saved with Discord in front is still FC's while FC runs; once

@@ -2312,7 +2312,8 @@ $('#micDd').addEventListener('click',async e=>{
     ...ins.map(i=>({v:i.id,label:i.name,sub:i.isDefault?'The Windows default right now':'',on:r.micDevice===i.id}))],
     it=>{if(it.v!==recCfg().micDevice)saveRecorder({micDevice:it.v},[`Microphone: ${it.v?it.label:'Windows default'}`,'mic']);},'right',null,{radio:true}),a);
 });
-$('#openTaskbarSettings').addEventListener('click',()=>BT.openTaskbarSettings().then(()=>toast('Under “Other system tray icons”, turn on Backtrack','info'),e=>fail("Couldn't open the taskbar settings",e)));
+// Windows' own name for the list of icons by the clock: Windows 10 and 11 word it differently
+$('#openTaskbarSettings').addEventListener('click',()=>BT.openTaskbarSettings().then(()=>toast(`Under “${win11()?'Other system tray icons':'Select which icons appear on the taskbar'}”, turn on Backtrack`,'info'),e=>fail("Couldn't open the taskbar settings",e)));
 $('#openClipsDir').addEventListener('click',()=>{const r=recCfg();if(r)BT.openPath(r.clipsDir).catch(e=>fail("Couldn't open the folder",e));});
 $('#changeClipsDir').addEventListener('click',async()=>{
   const r=recCfg();if(!r)return;
@@ -2724,6 +2725,9 @@ $('#setNotes').addEventListener('click',e=>openNotes(e.currentTarget));
 BT.notesState().then(st=>{wnApply(st);renderVer();}).catch(e=>BT.log('warn','notes_state failed: '+errMsg(e)));
 
 BT.appVersion().then(v=>{S.version=v||'';renderVer();if(cur().startsWith('settings'))renderSettings();}).catch(()=>{});
+// Windows' build: 0 until known (or unknown), which counts as Windows 11
+BT.windowsBuild().then(b=>{S.winBuild=+b||0;}).catch(()=>{});
+function win11(){return !S.winBuild||S.winBuild>=22000;}
 
 renderSide();
 loadAll();

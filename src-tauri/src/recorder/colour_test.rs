@@ -9,7 +9,8 @@
 //! It covers a monitor for about 10 s (without taking focus):
 //!   cargo test colour -- --ignored --nocapture
 //! BACKTRACK_TEST_MONITOR=<index> picks the monitor (default 0, the recorder's numbering);
-//! BACKTRACK_TEST_CAPTURE=vsrc_amf tries AMD's old capture instead.
+//! BACKTRACK_WINDOWS_BUILD=19045 records the way Windows 10 does (Desktop Duplication instead of Windows Graphics
+//! Capture on AMD).
 
 use super::*;
 use std::time::Duration;
@@ -161,8 +162,8 @@ fn colour_recording_matches_the_screen() {
     let (hmon, rect) = monitors()[index];
     let native = (even((rect.right - rect.left) as f64), even((rect.bottom - rect.top) as f64));
     let encoder = detect_encoder(&tools);
-    let gfx = encoder == "amf" && std::env::var("BACKTRACK_TEST_CAPTURE").as_deref() != Ok("vsrc_amf") && gfx_capture(&tools);
-    println!("encoder {encoder}, {}, monitor {index} ({}x{})", if gfx { "Windows Graphics Capture" } else { "encoder's own capture" }, native.0, native.1);
+    let gfx = encoder == "amf" && gfx_capture(&tools);
+    println!("encoder {encoder}, {}, monitor {index} ({}x{})", if gfx { "Windows Graphics Capture" } else { "Desktop Duplication" }, native.0, native.1);
     let dir = std::env::temp_dir().join("backtrack-colour-test");
     std::fs::create_dir_all(&dir).unwrap();
 

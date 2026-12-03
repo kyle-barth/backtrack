@@ -277,7 +277,9 @@ fn detect_encoder(tools: &Tools) -> String {
                     .map(|s| s.success())
                     .unwrap_or(false)
             };
-            let enc = if try_run(&["-f", "lavfi", "-i", "vsrc_amf=framerate=10", "-c:v", "h264_amf"]) {
+            // AMD's encoder is tried on a made-up picture, so the answer doesn't depend on a capture that may not
+            // be used (Windows 10 captures with Desktop Duplication, see video_pipeline).
+            let enc = if try_run(&["-f", "lavfi", "-i", "color=c=black:s=320x180:r=10", "-c:v", "h264_amf"]) {
                 "amf"
             } else if try_run(&["-f", "lavfi", "-i", "ddagrab=framerate=10", "-c:v", "h264_nvenc"]) {
                 "nvenc"
@@ -293,8 +295,14 @@ fn detect_encoder(tools: &Tools) -> String {
 static GFX: OnceLock<bool> = OnceLock::new();
 
 /// Whether this ffmpeg can feed the AMD encoder from Windows Graphics Capture (`gfxcapture`, FFmpeg 8+), tested once.
+/// Never before Windows 11: there Windows always draws a yellow border around a captured screen, so Desktop
+/// Duplication records instead (see [`video_pipeline`]).
 fn gfx_capture(tools: &Tools) -> bool {
     *GFX.get_or_init(|| {
+        if !crate::winutil::borderless_capture() {
+            util::log("info", "recorder capture: Desktop Duplication (Windows Graphics Capture would draw a yellow border on this Windows)");
+            return false;
+        }
         let ok = tools
             .ffmpeg_cmd()
             .args(["-v", "error", "-f", "lavfi", "-i", "gfxcapture=monitor_idx=0:max_framerate=10:capture_cursor=0"])
@@ -304,10 +312,18 @@ fn gfx_capture(tools: &Tools) -> bool {
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        util::log("info", &format!("recorder capture: {}", if ok { "Windows Graphics Capture" } else { "AMD (vsrc_amf)" }));
+        util::log("info", &format!("recorder capture: {}", if ok { "Windows Graphics Capture" } else { "Desktop Duplication" }));
         ok
     })
 }
+
+/// Screen pixels handed to AMF as RGB are BT.709, and AMF encodes them full range (see video_pipeline).
+const AMF_RGB_PARAMS: &str = "setparams=color_trc=bt709:colorspace=bt709";
+/// AMD's encoder, and the stream saying it's full range BT.709, which AMF leaves out.
+const AMF_ENCODER: [&str; 8] = [
+    "-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak",
+    "-bsf:v", "h264_metadata=video_full_range_flag=1:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1",
+];
 
 /// The capture source (a lavfi graph) and the filter and encoder arguments that turn it into H.264 of `(w, h)`.
 /// `scaled`: that size isn't the monitor's own. `gfx`: see [`gfx_capture`].
@@ -328,16 +344,21 @@ pub(crate) fn video_pipeline(encoder: &str, gfx: bool, monitor: u32, fps: u32, (
         // anything leaves the GPU.
         "amf" if gfx => {
             let size = if scaled { format!(":width={w}:height={h}") } else { String::new() };
-            let mut rest = vec!["-vf".to_string(), format!("fps={fps},hwdownload,format=bgra,setparams=color_trc=bt709:colorspace=bt709")];
-            rest.extend(args(&["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak"]));
-            rest.extend(args(&["-bsf:v", "h264_metadata=video_full_range_flag=1:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1"]));
+            let mut rest = vec!["-vf".to_string(), format!("fps={fps},hwdownload,format=bgra,{AMF_RGB_PARAMS}")];
+            rest.extend(args(&AMF_ENCODER));
             (format!("gfxcapture=monitor_idx={monitor}:max_framerate={}:capture_cursor=0:resize_mode=scale{size},settb=AVTB", fps * 4), rest)
         }
-        // Older ffmpeg without gfxcapture.
+        // Desktop Duplication: on Windows 10, where Windows Graphics Capture always draws a yellow border around the
+        // captured screen, and with an ffmpeg that has no gfxcapture. ddagrab repeats the last frame to keep a steady
+        // rate, as for NVENC. AMF can't take its textures either (DirectX error 18), so the frames go through memory
+        // as above, and this AMD driver can't scale them on the GPU first (scale_d3d11 and vpp_amf both fail), so a
+        // smaller size is scaled on the CPU with the fast bilinear scaler: about half a core for 1440p60 to 1080p
+        // (the default bilinear took 2.5 cores), a quarter of a core at the monitor's own size.
         "amf" => {
-            let mut rest = if scaled { vec!["-vf".into(), format!("vpp_amf=w={w}:h={h}:format=nv12")] } else { vec![] };
-            rest.extend(args(&["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak"]));
-            (format!("vsrc_amf=monitor_index={monitor}:framerate={fps},settb=AVTB"), rest)
+            let scale = if scaled { format!(",scale={w}:{h}:flags=fast_bilinear") } else { String::new() };
+            let mut rest = vec!["-vf".to_string(), format!("hwdownload,format=bgra{scale},{AMF_RGB_PARAMS}")];
+            rest.extend(args(&AMF_ENCODER));
+            (format!("ddagrab=output_idx={monitor}:framerate={fps}:draw_mouse=0,settb=AVTB"), rest)
         }
         "nvenc" => {
             let mut rest = if scaled { vec!["-vf".into(), format!("scale_d3d11=width={w}:height={h}:format=nv12")] } else { vec![] };
@@ -1054,6 +1075,26 @@ mod tests {
             assert!(vf.starts_with(&format!("fps={fps},hwdownload,")), "fps before hwdownload: {vf}");
             assert!(!vf.contains("scale="), "no CPU scaling: {vf}");
         }
+    }
+
+    /// Before Windows 11 (and with an ffmpeg without gfxcapture), AMD records through Desktop Duplication: a steady
+    /// rate from ddagrab, copied to memory for the encoder, scaled on the CPU with the fast scaler only when the size
+    /// isn't the monitor's, and marked full range like the gfxcapture path. AMD's own capture (vsrc_amf) is never
+    /// used: it swapped red and blue in full-screen games.
+    #[test]
+    fn amd_without_gfxcapture_records_through_desktop_duplication() {
+        for scaled in [true, false] {
+            let (src, rest) = video_pipeline("amf", false, 1, 60, (1920, 1080), scaled);
+            assert!(src.starts_with("ddagrab=output_idx=1:framerate=60:draw_mouse=0,"), "{src}");
+            let vf = filters(&rest).expect("a filter chain");
+            assert!(vf.starts_with("hwdownload,format=bgra"), "{vf}");
+            assert_eq!(vf.contains(",scale=1920:1080:flags=fast_bilinear,"), scaled, "{vf}");
+            assert!(rest.windows(2).any(|a| a[0] == "-c:v" && a[1] == "h264_amf"), "{rest:?}");
+            assert!(rest.iter().any(|a| a.contains("video_full_range_flag=1")), "says it's full range: {rest:?}");
+        }
+        let (gfx, gfx_rest) = video_pipeline("amf", true, 1, 60, (1920, 1080), false);
+        assert!(gfx.starts_with("gfxcapture="), "{gfx}");
+        assert!(gfx_rest.iter().any(|a| a.contains("video_full_range_flag=1")), "{gfx_rest:?}");
     }
 
     /// NVENC's capture and scaler stay on the GPU; nothing is copied to memory.
