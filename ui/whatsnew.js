@@ -16,7 +16,7 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
-  { version: '0.5.2', date: '2026-12-02', title: 'A Support button', items: [
+  { version: '0.5.2', date: '2026-12-03', title: 'A Support button', items: [
     { kind: 'new', text: 'A Support button in the title bar', more: 'If you’d like to help keep Backtrack free. It opens the support page in your browser.' },
   ] },
   { version: '0.5.1', date: '2026-12-02', title: 'A sharper icon', items: [
