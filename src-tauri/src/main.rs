@@ -424,6 +424,12 @@ fn start_drag(window: tauri::WebviewWindow, path: String, icon: Option<String>) 
 
 /// Windows' taskbar settings. Only its "Other system tray icons" switches can put an app's icon next to the clock:
 /// Windows 11 doesn't let apps do it themselves (the NotifyIconSettings registry values are only a copy).
+/// Windows' build number (0 if unknown): the page words Windows' own settings the way this Windows names them.
+#[tauri::command]
+fn windows_build() -> u32 {
+    winutil::windows_build()
+}
+
 #[tauri::command]
 fn open_taskbar_settings() -> Result<(), String> {
     open::that_detached("ms-settings:taskbar").map_err(|e| e.to_string())
@@ -685,6 +691,11 @@ fn main() {
                 export::clean_stale_passlogs();
             });
             if let Some(win) = app.get_webview_window("main") {
+                // Windows 10 draws an undecorated window's shadow as a 1px white frame (Windows 11 draws a real
+                // shadow and rounds the corners), which outlines the dark window in white: no shadow there.
+                if !winutil::windows_11() {
+                    let _ = win.set_shadow(false);
+                }
                 // Fit the window on smaller or scaled displays.
                 if let Ok(Some(m)) = win.current_monitor() {
                     let size = m.size().to_logical::<f64>(m.scale_factor());
@@ -743,6 +754,7 @@ fn main() {
             open_discord,
             open_support,
             open_taskbar_settings,
+            windows_build,
             start_drag,
             trash_clip,
             trash_clips,

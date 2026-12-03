@@ -395,6 +395,10 @@ pub fn toast(app: &AppHandle, title: &str, sub: &str, kind: &str) {
 
 // ------------------------------------------------------------------ actions (hotkeys, tray)
 
+/// The replay buffer records the game's sound apart from voice chat (per-app audio capture), which Windows has
+/// had since Windows 10 version 2004. Older builds can still use the library, the editor and exports.
+const OLD_WINDOWS: &str = "The replay buffer needs Windows 10 version 2004 or later. Update Windows to record clips.";
+
 pub fn start_recorder(app: &AppHandle) {
     let st = app.state::<Arc<AppState>>().inner().clone();
     let app = app.clone();
@@ -406,6 +410,11 @@ pub fn start_recorder(app: &AppHandle) {
             emit_status(&app);
             return;
         };
+        if !winutil::app_audio_capture() {
+            st.recorder.fail(OLD_WINDOWS);
+            emit_status(&app);
+            return;
+        }
         let mon = monitor_size(&app, cfg.monitor);
         *RECORDING_ON.lock().unwrap() = device_at(&winutil::monitor_layout(), cfg.monitor);
         // Started by someone (or a driver reset): if it fails, it gets the full set of retries again.

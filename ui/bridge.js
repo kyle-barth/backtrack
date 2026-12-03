@@ -69,6 +69,7 @@ const BT = {
   openDiscord:      ()                      => call('open_discord'),
   openSupport:      ()                      => call('open_support'),
   openTaskbarSettings: ()                   => call('open_taskbar_settings'),
+  windowsBuild:     ()                      => call('windows_build'),
   startDrag:        (path, icon)            => call('start_drag', { path, icon: icon || null }),
   trashClip:        clipId                  => call('trash_clip', { clipId }),
   /** can the Recycle Bin keep this batch? → { fits, drives: [{ drive, bytes, capacity|null, permanent }] } (no file changes) */

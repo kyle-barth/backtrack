@@ -16,6 +16,9 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.4', date: '2026-12-03', title: 'Runs on Windows 10', items: [
+    { kind: 'new', text: 'Backtrack runs on Windows 10', more: 'Version 2004 or later. With an AMD graphics card it records the way NVIDIA cards do there, so Windows doesn’t draw a yellow border around your screen.' },
+  ] },
   { version: '0.5.3', date: '2026-12-03', title: '20 MB for Discord', items: [
     { kind: 'improved', text: 'Discord exports can be 20 MB now', more: 'Discord doubled its free upload limit, so clips you share without Nitro can be longer or sharper. Your default size moves from 10 MB to 20 MB.', go: '#settings-exports', goLabel: 'Open export settings', highlight: true },
   ] },

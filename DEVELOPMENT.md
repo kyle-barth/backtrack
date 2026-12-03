@@ -9,7 +9,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
   - It reads the metadata SteelSeries GG writes: game names, trim points, thumbnails and the separate Game / Chat / Mic audio tracks.
   - Exports are two-pass x264, sized to fit a file-size limit.
 - **Replay buffer:**
-  - FFmpeg captures the screen and encodes it on the GPU: AMD AMF, or NVIDIA NVENC through Desktop Duplication, or x264 on the CPU as a fallback.
+  - FFmpeg captures the screen and encodes it on the GPU: AMD AMF (through Windows Graphics Capture on Windows 11, and Desktop Duplication on Windows 10, where Graphics Capture always draws a yellow border around the screen), or NVIDIA NVENC through Desktop Duplication, or x264 on the CPU as a fallback.
   - The stream is kept in RAM as MPEG-TS chunks that start on a keyframe.
   - Saving a clip copies the last N seconds into an MP4 without re-encoding.
 - **Audio:**
@@ -31,7 +31,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `src-tauri/src/recorder.rs` | Replay buffer: the FFmpeg capture/encode pipeline, the in-RAM ring of keyframe chunks, saving clips |
 | `src-tauri/src/audio.rs` | WASAPI capture for Game / Voice chat / Mic, streamed to FFmpeg over named pipes |
 | `src-tauri/src/rec_app.rs` | Recorder commands, global hotkeys, tray, the corner pop-up, the status pump |
-| `src-tauri/src/winutil.rs` | Foreground-game detection, local time, the chime, start with Windows |
+| `src-tauri/src/winutil.rs` | Foreground-game detection, local time, the chime, start with Windows, which Windows build this is |
 | `ui/toast.html` | The corner pop-up shown in-game when a clip is saved |
 | `tools/cdp.ps1` | Drives a running build through WebView2's DevTools protocol, for testing |
 | `tools/stage-ffmpeg.ps1` | Puts the pinned, checksum-verified FFmpeg build that the installer ships into `src-tauri/ffmpeg/` |
@@ -40,10 +40,10 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 
 ## Requirements
 
-- Windows 11, 64-bit.
+- Windows 10 (version 2004 or later) or Windows 11, 64-bit. The replay buffer's Game and Voice chat tracks use per-app audio capture, which Windows 10 has from version 2004.
 - Rust (stable, MSVC toolchain) and the Visual Studio Build Tools.
 - FFmpeg, for running from source: `winget install Gyan.FFmpeg.Essentials`, or `ffmpeg.exe` and `ffprobe.exe` in an `ffmpeg` folder next to `backtrack.exe`. Backtrack looks there first, then on PATH and in the winget install folder. The installer ships its own copy.
-- WebView2, which comes with Windows 11.
+- WebView2, which comes with Windows 11 and most Windows 10 PCs. The installer adds it when it's missing.
 
 ## Build and run
 
@@ -91,7 +91,17 @@ Some unit tests guard against costs that once came back unnoticed. They need no 
 
 The colour and frame-rate tests draw on a monitor, so close Backtrack first (a second capture of the same monitor skews the frame-rate results) and run them one at a time. `BACKTRACK_TEST_MONITOR` picks the monitor (default 0).
 
-The colour test fills a monitor with colour swatches through a game-like swap chain (RGBA, then BGRA), records it with the recorder's own pipeline, saves it the way a clip is saved, and checks each swatch's colour and warmth (red minus blue). Set `BACKTRACK_TEST_CAPTURE=vsrc_amf` to try AMD's old capture, which fails it.
+The colour test fills a monitor with colour swatches through a game-like swap chain (RGBA, then BGRA), records it with the recorder's own pipeline, saves it the way a clip is saved, and checks each swatch's colour and warmth (red minus blue). AMD's own capture (`vsrc_amf`) once failed it, red and blue swapped, so it isn't used any more.
+
+### Windows 10 on a Windows 11 PC
+
+`BACKTRACK_WINDOWS_BUILD` makes Backtrack (and the tests) behave as if it ran on that Windows build. Set it to `19045` (Windows 10 22H2) to try the Windows 10 paths: AMD records through Desktop Duplication instead of Windows Graphics Capture, the window has no shadow, and Settings uses Windows 10's names. `18363` (Windows 10 1909) shows the replay buffer's "needs Windows 10 version 2004" error. In the mock UI, `?win=10` gives the Windows 10 wording.
+
+```powershell
+$env:BACKTRACK_WINDOWS_BUILD = '19045'; cargo test colour -- --ignored --nocapture
+```
+
+That covers what Backtrack does differently, not Windows 10 itself: check a release on a real Windows 10 PC too.
 
 The frame-rate tests cover a monitor with a frame counter that changes on every frame the window presents: with vsync at fractions of the refresh rate, without vsync at 144, 100 and 75 fps, and (`frame_rate_under_gpu_load`) as fast as it can while keeping the GPU busy like a demanding game (`BACKTRACK_TEST_LOAD=<copies a frame>`, default 12). Each recording is decoded and its repeated frames (visible hitches) are compared with the ones it couldn't avoid: 60 fps slots in which the window presented nothing new. v0.4.0's pipeline is recorded alongside for comparison: it let Windows hand over frames only at the clip's rate, held back any that came a little early, and repeated up to a third of frames from games with vsync off.
 

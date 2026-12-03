@@ -32,7 +32,7 @@ winget install Gyan.FFmpeg.Essentials
 Backtrack also finds `ffmpeg.exe` and `ffprobe.exe` in an `ffmpeg` folder next to it, or on your PATH.
 </details>
 
-Backtrack needs **Windows 11 (64-bit)**. It has been tested on AMD graphics; NVIDIA (NVENC) and CPU-only recording are built in but have had less testing, so reports are welcome. The app isn't code-signed yet, so Windows may warn you the first time: choose **More info → Run anyway**.
+Backtrack needs **Windows 10 (version 2004 or later) or Windows 11**, 64-bit. It has been tested on AMD graphics; NVIDIA (NVENC) and CPU-only recording are built in but have had less testing, so reports are welcome. The app isn't code-signed yet, so Windows may warn you the first time: choose **More info → Run anyway**.
 
 > Coming from GG? Turn off GG's Moments recording (or its Alt+S hotkey) so the two apps don't fight over the same key.
 

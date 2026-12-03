@@ -544,6 +544,8 @@ function create(){
     open_discord: () => { logs.push(['info', 'open_discord']); return delay(30); },
     open_support: () => { logs.push(['info', 'open_support']); return delay(30); },
     open_taskbar_settings: () => { logs.push(['info', 'open_taskbar_settings']); return delay(30); },
+    // ?win=10 previews Windows 10 (build 19045); otherwise Windows 11
+    windows_build: () => Promise.resolve(new URLSearchParams(location.search).get('win') === '10' ? 19045 : 26200),
     start_drag: ({path}) => { logs.push(['info', 'start_drag ' + path]); return delay(10); },
     trash_clip({clipId}){
       const c = need(clipId); clips.splice(clips.indexOf(c), 1); bin.set(c.id, c);
