@@ -2117,6 +2117,7 @@ $('#setFindX').addEventListener('click',()=>{findEl.value='';renderFind();findEl
 let lastMain='library';
 $('#setBack').addEventListener('click',()=>go(lastMain));
 $('#tbSettings').addEventListener('click',()=>go('settings'));
+$('#tbSupport').addEventListener('click',()=>BT.openSupport().then(()=>toast('Opening the support page in your browser…','heart'),e=>fail("Couldn't open the support page",e)));
 
 /* ================================================================== RECORDER (phase 2)
    recorder-status arrives about every 500 ms while the buffer is on; it drives the title-bar pill,

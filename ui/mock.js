@@ -542,6 +542,7 @@ function create(){
     reveal: ({path}) => { logs.push(['info', 'reveal ' + path]); return delay(30); },
     open_path: ({path}) => { logs.push(['info', 'open_path ' + path]); return delay(30); },
     open_discord: () => { logs.push(['info', 'open_discord']); return delay(30); },
+    open_support: () => { logs.push(['info', 'open_support']); return delay(30); },
     open_taskbar_settings: () => { logs.push(['info', 'open_taskbar_settings']); return delay(30); },
     start_drag: ({path}) => { logs.push(['info', 'start_drag ' + path]); return delay(10); },
     trash_clip({clipId}){

@@ -38,7 +38,7 @@ Every call returns a Promise. Failures reject with the backend's human-readable 
 | `prepareAudio(clipId)` | `prepare_audio { clipId }` |
 | `exportClip(req)`, `cancelExport()` | `export_clip { req }`, `cancel_export` |
 | `saveTrimmedCopy(clipId, start, end)` | `save_trimmed_copy { clipId, start, end }` |
-| `copyFile(path)`, `reveal(path)`, `openPath(path)`, `openDiscord()` | `copy_file`, `reveal`, `open_path`, `open_discord` |
+| `copyFile(path)`, `reveal(path)`, `openPath(path)`, `openDiscord()`, `openSupport()` | `copy_file`, `reveal`, `open_path`, `open_discord`, `open_support` |
 | `trashClip(clipId)` | `trash_clip { clipId }` |
 | `trashCheck(clipIds)` → `{ fits, drives: [{ drive, bytes, capacity, permanent, clipIds }] }` | `trash_check { clipIds }` (no file changes: can each drive's Recycle Bin keep its part of the batch? `clipIds` = the requested clips on that drive) |
 | `trashClips(clipIds, { permanent })` → `{ trashed, failed: [{ clipId, error }] }` | `trash_clips { clipIds, permanent? }` (one clip at a time, one `library-changed` at the end; rejects only if nothing could be attempted; `permanent` only when the user chose "Delete permanently") |

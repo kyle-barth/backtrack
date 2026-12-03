@@ -273,6 +273,31 @@ fn release_note_links_go_somewhere() {
     }
 }
 
+/// The Support button opens the website's support page, which redirects to the current way to give. No donation
+/// address is built into the app: one that changed would stay wrong in every installed copy.
+#[test]
+fn support_goes_through_the_website() {
+    assert_eq!(crate::sys::SUPPORT_URL, "https://backtrackclips.app/support", "the bare address: no query string or tracking");
+    assert!(APP.contains("BT.openSupport()") && include_str!("../../ui/bridge.js").contains("call('open_support')"));
+    let files = [
+        ("index.html", INDEX),
+        ("app.js", APP),
+        ("toast.html", TOAST),
+        ("whatsnew.js", NOTES),
+        ("bridge.js", include_str!("../../ui/bridge.js")),
+        ("mock.js", include_str!("../../ui/mock.js")),
+        ("main.rs", include_str!("main.rs")),
+        ("sys.rs", include_str!("sys.rs")),
+        ("rec_app.rs", include_str!("rec_app.rs")),
+    ];
+    for (name, text) in files {
+        let text = text.to_lowercase();
+        for giving in ["ko-fi.com", "github.com/sponsors", "patreon.com", "paypal.com", "paypal.me", "buymeacoffee.com"] {
+            assert!(!text.contains(giving), "{name} names {giving}: link to the support page instead");
+        }
+    }
+}
+
 #[test]
 fn css_parsing() {
     let css = "<style>/* a{animation:x 1s infinite} */ .a, .b .c{color:red;animation: spin .9s linear infinite}\

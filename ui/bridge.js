@@ -67,6 +67,7 @@ const BT = {
   reveal:           path                    => call('reveal', { path }),
   openPath:         path                    => call('open_path', { path }),
   openDiscord:      ()                      => call('open_discord'),
+  openSupport:      ()                      => call('open_support'),
   openTaskbarSettings: ()                   => call('open_taskbar_settings'),
   startDrag:        (path, icon)            => call('start_drag', { path, icon: icon || null }),
   trashClip:        clipId                  => call('trash_clip', { clipId }),

@@ -395,6 +395,11 @@ fn open_discord() -> Result<(), String> {
     sys::open_discord()
 }
 
+#[tauri::command]
+fn open_support() -> Result<(), String> {
+    sys::open_support()
+}
+
 /// Drag a file out of the window as if from Explorer (e.g. an export into a Discord chat), with `icon` (a thumbnail)
 /// under the cursor. The drag runs on the window's thread and lasts until the file is dropped or the drag cancelled.
 #[tauri::command]
@@ -736,6 +741,7 @@ fn main() {
             reveal,
             open_path,
             open_discord,
+            open_support,
             open_taskbar_settings,
             start_drag,
             trash_clip,

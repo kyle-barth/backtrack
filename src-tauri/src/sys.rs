@@ -1,4 +1,4 @@
-//! Windows shell helpers: clipboard file copy, Explorer, opening Discord, Recycle Bin.
+//! Windows shell helpers: clipboard file copy, Explorer, opening Discord and the support page, Recycle Bin.
 
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -46,6 +46,15 @@ pub fn open_discord() -> Result<(), String> {
         return Ok(());
     }
     open::that_detached("https://discord.com/app").map_err(|e| e.to_string())
+}
+
+/// Where the Support button goes. The website keeps this address pointed at the current way to give, so the app
+/// never carries a donation address of its own (one built in would go stale in every installed copy).
+pub const SUPPORT_URL: &str = "https://backtrackclips.app/support";
+
+/// Open the support page in the default browser.
+pub fn open_support() -> Result<(), String> {
+    open::that_detached(SUPPORT_URL).map_err(|e| e.to_string())
 }
 
 /// Send a file to the Recycle Bin (recoverable). The error is the reason, in a few plain words.

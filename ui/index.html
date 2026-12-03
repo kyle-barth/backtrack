@@ -91,13 +91,13 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px
 .btn.lg{height:40px;padding:0 18px;font-size:14px}
 /* The main action, as on the website: an orange plate with its top-left and bottom-right corners cut and a static glow.
    The cut is on a layer under the label, so it doesn't clip the focus ring or the glow. */
-.btn.primary,.act.primary:not(.copied),.rail-export{--cut:6px;position:relative;isolation:isolate;background:none;border-color:transparent;box-shadow:none;color:var(--accent-ink);filter:drop-shadow(0 6px 16px rgba(214,104,0,.28))}
-.btn.primary::before,.act.primary:not(.copied)::before,.rail-export::before{content:"";position:absolute;inset:-1px;z-index:-1;background:var(--accent);transition:background .12s;
+.btn.primary,.act.primary:not(.copied),.rail-export,.tb-set.primary{--cut:6px;position:relative;isolation:isolate;background:none;border-color:transparent;box-shadow:none;color:var(--accent-ink);filter:drop-shadow(0 6px 16px rgba(214,104,0,.28))}
+.btn.primary::before,.act.primary:not(.copied)::before,.rail-export::before,.tb-set.primary::before{content:"";position:absolute;inset:-1px;z-index:-1;background:var(--accent);transition:background .12s;
   clip-path:polygon(var(--cut) 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%,0 var(--cut))}
-.rail-export::before{inset:0}   /* it has no border */
-.btn.primary:hover,.act.primary:not(.copied):hover{background:none;border-color:transparent}
-.btn.primary:hover::before,.act.primary:not(.copied):hover::before,.rail-export:hover::before{background:var(--accent-hi)}
-.btn.primary:active::before,.act.primary:not(.copied):active::before,.rail-export:active::before{background:var(--accent-press)}
+.rail-export::before,.tb-set.primary::before{inset:0}   /* they have no border */
+.btn.primary:hover,.act.primary:not(.copied):hover,.tb-set.primary:hover{background:none;border-color:transparent;color:var(--accent-ink)}
+.btn.primary:hover::before,.act.primary:not(.copied):hover::before,.rail-export:hover::before,.tb-set.primary:hover::before{background:var(--accent-hi)}
+.btn.primary:active::before,.act.primary:not(.copied):active::before,.rail-export:active::before,.tb-set.primary:active::before{background:var(--accent-press)}
 /* key chips on the plate: a light tint, so the ink stays above 4.5:1 */
 .btn.primary kbd{background:rgba(20,9,0,.06);border-color:rgba(20,9,0,.22);color:var(--accent-ink)}
 /* Large display text in the website's headline face: page titles and the big export size (:root so it beats each one's own rule) */
@@ -153,21 +153,24 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 /* =========================================================
    App shell + title bar
    ========================================================= */
-.app{height:100vh;display:grid;grid-template-rows:36px minmax(0,1fr)}
-.titlebar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:36px;background:var(--bg-0);border-bottom:1px solid var(--line-1);-webkit-app-region:drag;position:relative;z-index:20}
+.app{height:100vh;display:grid;grid-template-rows:37px minmax(0,1fr)}
+/* 37px = a 36px band above the 1px bottom border: even, like everything in it (pill 26, buttons 28, logo 20, window
+   buttons 36), so each sits exactly in the middle. In a 35px band they all landed half a pixel low. */
+.titlebar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:37px;background:var(--bg-0);border-bottom:1px solid var(--line-1);-webkit-app-region:drag;position:relative;z-index:20}
 .tb-left{display:flex;align-items:center;gap:10px;padding:0 16px 0 12px;min-width:0}
 .brand{flex:none}
 .brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:13px;letter-spacing:.01em}
 .brand svg{width:20px;height:20px}
 /* the website's wordmark: Big Shoulders, heavy capitals */
 .brand .wordmark{font:800 25px/1 var(--font-display);font-variation-settings:"opsz" 72;letter-spacing:.02em;text-transform:uppercase;color:var(--text-1);text-box:trim-both cap alphabetic}   /* capitals as tall as the 20px logo, tops and bottoms level with it */
-/* the version is a quiet button: it opens What's new (see "What's new" below). The 1px nudge keeps its text on the name's baseline */
-.brand .ver{-webkit-app-region:no-drag;display:inline-flex;align-items:center;gap:6px;height:22px;margin:1px 0 0 -3px;padding:0 6px;border-radius:var(--r-sm);font-weight:500;font-size:11.5px;letter-spacing:0;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background .12s,color .12s}
+/* the version is a quiet button: it opens What's new (see "What's new" below). The 1px of bottom padding lifts its
+   text half a pixel, like the other labels (see "Title bar labels" below) */
+.brand .ver{-webkit-app-region:no-drag;display:inline-flex;align-items:center;gap:6px;height:22px;margin:0 0 0 -3px;padding:0 6px 1px;border-radius:var(--r-sm);font-weight:500;font-size:11.5px;letter-spacing:0;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background .12s,color .12s}
 .brand .ver:hover,.brand .ver[aria-expanded=true]{background:var(--bg-3);color:var(--text-1)}
 .brand .ver[aria-expanded=true]::after{display:none}   /* no tooltip under its own popover */
 /* a long game name ends in "…" before it can reach the replay buffer pill (16px of air on the right of the column) */
-.crumb{position:relative;min-width:0;padding-left:9px;color:var(--text-3);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.crumb::before{content:"";position:absolute;left:0;top:50%;width:1px;height:14px;margin-top:-7px;background:var(--line-2)}
+.crumb{position:relative;top:-.5px;min-width:0;padding-left:9px;color:var(--text-3);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumb::before{content:"";position:absolute;left:0;top:50%;width:1px;height:14px;margin-top:-6.5px;background:var(--line-2)}   /* back down the half pixel: the line stays centred */
 .tb-right{display:flex;justify-content:flex-end;align-items:center;height:100%}
 .tb-btn{-webkit-app-region:no-drag;display:grid;place-items:center;width:40px;height:36px;color:var(--text-2)}
 .tb-btn:hover{background:var(--bg-3);color:var(--text-1)}
@@ -176,6 +179,11 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .tb-set:hover{background:var(--bg-3);color:var(--text-1)}
 .tb-set.on{background:var(--accent-soft);color:var(--accent)}
 .tb-set svg.i{width:17px;height:17px}
+.tb-set.primary{filter:drop-shadow(0 2px 10px rgba(214,104,0,.28))}   /* its plate: with .btn.primary at the top; a smaller glow for the title bar */
+/* Title bar labels: Segoe UI's capitals sit half a pixel below the middle of their line box, so centring the box left
+   every label low. Lifting the text (never the icons or boxes) half a pixel centres it: exact at 125 %, the nearest
+   pixel at 100 % and 150 % (a 9px capital can't split 36px evenly), 1px off at 200 % instead of 2. Also .crumb and .ver. */
+.tb-set .lbl,.buffer-pill b,.buffer-pill>span:not([class]){position:relative;top:-.5px}
 .win{-webkit-app-region:no-drag;display:grid;place-items:center;width:46px;height:36px;color:var(--text-2)}
 .win:hover{background:var(--bg-3);color:var(--text-1)}
 .win.close:hover{background:#c42b1c;color:#fff}
@@ -591,7 +599,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 /* =========================================================
    Modal (export)
    ========================================================= */
-.modal-layer{position:fixed;inset:36px 0 0 0;z-index:40;display:grid;place-items:center;padding:24px}
+.modal-layer{position:fixed;inset:37px 0 0 0;z-index:40;display:grid;place-items:center;padding:24px}
 .scrim{position:absolute;inset:0;background:rgba(4,6,9,.66);backdrop-filter:blur(3px)}
 .modal{position:relative;width:min(920px,100%);max-height:100%;display:flex;flex-direction:column;border-radius:var(--r-xl);background:var(--bg-2);border:1px solid var(--line-2);box-shadow:var(--shadow-pop);overflow:hidden;animation:pop .22s var(--ease)}
 .modal:focus{outline:none}
@@ -902,8 +910,8 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
    What's new: the version in the title bar opens the release notes in a popover
    ========================================================= */
 /* unread notes: the version becomes a small accent chip with a static dot ("Updated to 0.4.6"). Nothing moves: it waits */
-.brand .ver.new{gap:7px;margin-left:0;padding:0 9px 0 8px;background:var(--accent-soft);color:var(--accent);font-weight:600;font-size:12px;box-shadow:inset 0 0 0 1px rgba(214,104,0,.29)}
-.brand .ver.new::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.brand .ver.new{gap:7px;margin-left:0;padding:0 9px 1px 8px;background:var(--accent-soft);color:var(--accent);font-weight:600;font-size:12px;box-shadow:inset 0 0 0 1px rgba(214,104,0,.29)}
+.brand .ver.new::before{content:"";flex:none;width:6px;height:6px;margin-top:1px;border-radius:50%;background:var(--accent)}   /* undoes .ver's text lift: the dot stays centred */
 .brand .ver.new:hover,.brand .ver.new[aria-expanded=true]{background:rgba(214,104,0,.24);color:var(--accent-hi)}
 .pop.wn{display:flex;flex-direction:column;width:400px;max-height:calc(100vh - 56px);padding:0;overflow:hidden}
 .pop.wn:focus{outline:none}
@@ -1338,6 +1346,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   <symbol id="i-sort" viewBox="0 0 24 24"><path d="M4 7h11M4 12h7M4 17h4"/><path d="M18 5v14M15 16l3 3 3-3"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17.5 7H20M4 17h2.5M11 17h9"/><circle cx="15.2" cy="7" r="2.3"/><circle cx="8.8" cy="17" r="2.3"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.7" stroke-width="3.1" stroke-dasharray="2.65 3.4" stroke-linecap="butt"/><circle cx="12" cy="12" r="5.7"/><circle cx="12" cy="12" r="2.1"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.3L5.1 11.73A4.2 4.2 0 1 1 12 7.11A4.2 4.2 0 1 1 18.9 11.73Z"/></symbol>
   <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4"/><path d="M6 4.5h10.5l-2.2 3.8 2.2 3.7H6"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.85-4.2 4.1 1 5.8L12 16.9l-5.2 2.75 1-5.8-4.2-4.1 5.8-.85z"/></symbol>
   <symbol id="i-star-f" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.85-4.2 4.1 1 5.8L12 16.9l-5.2 2.75 1-5.8-4.2-4.1 5.8-.85z" fill="currentColor"/></symbol>
@@ -1384,7 +1393,8 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
     <!-- replay buffer state from recorder-status (app.js renderPill) -->
     <button class="buffer-pill off nokb" id="bufferPill" data-tip-pos="b" aria-haspopup="menu"><span class="rec-dot off"></span><b>Replay buffer</b></button>
     <div class="tb-right" data-tauri-drag-region>
-      <button class="tb-set" id="tbSettings"><svg class="i"><use href="#i-gear"/></svg>Settings</button>
+      <button class="tb-set primary" id="tbSupport" aria-label="Support Backtrack" aria-description="Opens in your browser" data-tip="Support Backtrack" data-tip-pos="b"><svg class="i"><use href="#i-heart"/></svg><span class="lbl">Support</span></button>
+      <button class="tb-set" id="tbSettings"><svg class="i"><use href="#i-gear"/></svg><span class="lbl">Settings</span></button>
       <span class="sep-v" style="margin:0 4px 0 2px" data-tauri-drag-region></span>
       <button class="win" id="winMin" aria-label="Minimise"><svg class="i"><use href="#i-win-min"/></svg></button>
       <button class="win" id="winMax" aria-label="Maximise"><svg class="i"><use href="#i-win-max"/></svg></button>

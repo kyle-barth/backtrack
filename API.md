@@ -106,6 +106,7 @@ type ExportProgress = { stage: "analyse" | "encode" | "copy" | "finish"; percent
 | `reveal` | `{ path }` | none | Opens Explorer with the file selected. |
 | `open_path` | `{ path }` | none | Opens a folder or file with the default app. |
 | `open_discord` | none | none | Opens the Discord app (falls back to discord.com in the browser). |
+| `open_support` | none | none | Opens https://backtrackclips.app/support in the default browser. The website redirects it to the current way to give, so the app holds no donation address. |
 | `start_drag` | `{ path, icon? }` | none | Starts a native file drag of `path` (as if from Explorer), e.g. into a Discord chat, with the `icon` image (a thumbnail path) under the cursor. Returns as soon as the drag starts. |
 | `open_taskbar_settings` | none | none | Opens Windows' taskbar settings. Only its "Other system tray icons" switches can show the tray icon next to the clock; Windows doesn't let apps do that. |
 | `trash_clip` | `{ clipId }` | none | Sends the clip to the Recycle Bin (the UI must confirm first). Emits `library-changed`. |
