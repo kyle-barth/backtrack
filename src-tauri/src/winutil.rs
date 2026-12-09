@@ -413,6 +413,65 @@ pub fn hide(hwnd: *mut core::ffi::c_void) {
     }
 }
 
+/// A Job Object that limits how much memory one process may commit (Windows refuses it more, so it fails or stops
+/// rather than taking the PC's memory), and ends the process when it's dropped, so it never outlives Backtrack.
+pub struct MemoryCap(windows_sys::Win32::Foundation::HANDLE);
+
+// The handle is only used through the Job Object APIs, which are thread-safe.
+unsafe impl Send for MemoryCap {}
+unsafe impl Sync for MemoryCap {}
+
+impl MemoryCap {
+    pub fn new(child: &std::process::Child, bytes: usize) -> Result<MemoryCap, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        };
+        let failed = |what: &str| format!("{what} failed: {}", std::io::Error::last_os_error());
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(failed("CreateJobObject"));
+            }
+            let cap = MemoryCap(job);
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.ProcessMemoryLimit = bytes;
+            let size = std::mem::size_of_val(&info) as u32;
+            if SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size) == 0 {
+                return Err(failed("SetInformationJobObject"));
+            }
+            if AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+                return Err(failed("AssignProcessToJobObject"));
+            }
+            Ok(cap)
+        }
+    }
+
+    /// The most memory the process has committed so far, in MB.
+    pub fn peak_mb(&self) -> u64 {
+        use windows_sys::Win32::System::JobObjects::{JobObjectExtendedLimitInformation, QueryInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION};
+        unsafe {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            let size = std::mem::size_of_val(&info) as u32;
+            let ok = QueryInformationJobObject(self.0, JobObjectExtendedLimitInformation, (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size, std::ptr::null_mut());
+            if ok == 0 {
+                return 0;
+            }
+            info.PeakProcessMemoryUsed as u64 / (1 << 20)
+        }
+    }
+}
+
+impl Drop for MemoryCap {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
 /// Add or remove Backtrack from HKCU\...\Run (per user, no admin needed).
 pub fn set_start_with_windows(on: bool) -> Result<(), String> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";

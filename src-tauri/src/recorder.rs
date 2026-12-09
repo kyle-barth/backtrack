@@ -159,7 +159,11 @@ impl Ring {
         let mut new_chunk = false;
         if keyframe || overdue {
             if !self.cur.is_empty() {
-                let data = Arc::new(std::mem::take(&mut self.cur));
+                // A keyframe chunk is given 4 MiB up front: keep only what it holds (about half that at 15 Mbps, a
+                // few KB in the burst of tiny chunks after a still screen, where 250 of them once held 1 GB).
+                let mut data = std::mem::take(&mut self.cur);
+                data.shrink_to_fit();
+                let data = Arc::new(data);
                 self.bytes += data.len();
                 self.chunks.push_back(Chunk { wall_ms: self.cur_wall, data });
                 new_chunk = true;
@@ -212,7 +216,13 @@ struct Session {
     stopping: Arc<AtomicBool>,
     /// The end of what ffmpeg printed (only errors), logged when it stops.
     err_tail: Arc<Mutex<String>>,
+    /// ffmpeg's memory limit (see FFMPEG_MEMORY_CAP); closing it ends ffmpeg too, should Backtrack itself go.
+    cap: Option<crate::winutil::MemoryCap>,
 }
+
+/// Most memory the recorder's ffmpeg may commit. It needs about 330 MB; past this Windows refuses it more, ffmpeg
+/// stops ("Cannot allocate memory") and the replay buffer restarts, rather than ffmpeg taking the PC's memory.
+const FFMPEG_MEMORY_CAP: usize = 3 << 30;
 
 pub struct Recorder {
     state: Mutex<(String, Option<String>)>,
@@ -324,11 +334,16 @@ pub(crate) fn video_pipeline(encoder: &str, gfx: bool, monitor: u32, fps: u32, (
         // Windows hands over a new frame at most every 1/max_framerate s. At exactly the clip's rate, a frame that
         // comes a little early (as they do from a game with vsync off, or one keeping the GPU busy) is held back
         // until the next one, so v0.4.0's clips repeated up to a third of their frames and stuttered (frame_test).
-        // So Windows may deliver up to 4× as often, and fps keeps one frame for each of the clip's slots before
-        // anything leaves the GPU.
+        // So Windows may deliver up to 4× as often, and select keeps one frame for each of the clip's slots (the
+        // first, rounded to the nearest slot as fps does) and drops the rest while they're still on the GPU.
+        // fps fills the slots nothing came for only after hwdownload, with copies that share the frame before:
+        // Windows sends no frames while the screen is still, and with fps before hwdownload every repeat became its
+        // own 8 MB frame in memory, all at once when the screen changed again (12 GB after a couple of idle minutes,
+        // 59 GB once), and ffmpeg never gave it back.
         "amf" if gfx => {
             let size = if scaled { format!(":width={w}:height={h}") } else { String::new() };
-            let mut rest = vec!["-vf".to_string(), format!("fps={fps},hwdownload,format=bgra,setparams=color_trc=bt709:colorspace=bt709")];
+            let pick = format!("select='isnan(prev_selected_t)+gt(round(t*{fps}),round(prev_selected_t*{fps}))'");
+            let mut rest = vec!["-vf".to_string(), format!("{pick},hwdownload,format=bgra,fps={fps},setparams=color_trc=bt709:colorspace=bt709")];
             rest.extend(args(&["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak"]));
             rest.extend(args(&["-bsf:v", "h264_metadata=video_full_range_flag=1:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1"]));
             (format!("gfxcapture=monitor_idx={monitor}:max_framerate={}:capture_cursor=0:resize_mode=scale{size},settb=AVTB", fps * 4), rest)
@@ -538,13 +553,16 @@ impl Recorder {
                 audio.shutdown();
                 format!("Couldn't start ffmpeg: {e}")
             })?;
+        let cap = crate::winutil::MemoryCap::new(&child, FFMPEG_MEMORY_CAP)
+            .map_err(|e| util::log("warn", &format!("recorder: no memory limit for ffmpeg: {e}")))
+            .ok();
         let stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let stopping = Arc::new(AtomicBool::new(false));
         let err_tail = Arc::new(Mutex::new(String::new()));
         let tail2 = err_tail.clone();
         *self.session.lock().unwrap() =
-            Some(Session { id, child: Some(child), audio: audio.clone(), stopping: stopping.clone(), err_tail: err_tail.clone() });
+            Some(Session { id, child: Some(child), audio: audio.clone(), stopping: stopping.clone(), err_tail: err_tail.clone(), cap });
         *self.started_at.lock().unwrap() = Some(Instant::now());
 
         std::thread::spawn(move || {
@@ -581,11 +599,14 @@ impl Recorder {
                 // Taken, so the restart's halt doesn't log it a second time.
                 let tail = std::mem::take(&mut *err_tail.lock().unwrap());
                 let last = tail.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("ffmpeg stopped").to_string();
-                if video_gone {
+                let peak = me.session.lock().unwrap().as_ref().and_then(|s| s.cap.as_ref()).map(|c| c.peak_mb()).unwrap_or(0);
+                if tail.contains("Cannot allocate memory") {
+                    util::log("error", &format!("recorder: ffmpeg reached its memory limit ({peak} MB), restarting{}", said(&tail)));
+                } else if video_gone {
                     util::log("warn", &format!("recorder: the video stopped but the audio carried on (its monitor switched off or unplugged?), restarting{}", said(&tail)));
                 } else {
                     let why = if gpu_reset { " (graphics driver reset)" } else { "" };
-                    util::log("error", &format!("recorder stopped unexpectedly{why}{}", said(&tail)));
+                    util::log("error", &format!("recorder stopped unexpectedly{why} (ffmpeg peaked at {peak} MB){}", said(&tail)));
                 }
                 let current = |me: &Recorder| me.session.lock().unwrap().as_ref().map(|s| s.id) == Some(id);
                 if !current(&me) {
@@ -704,8 +725,11 @@ impl Recorder {
             s.audio.shutdown();
             // Stopped on purpose, but ffmpeg may have been in trouble already (it prints only errors): keep a trace.
             let tail = s.err_tail.lock().unwrap().clone();
+            let peak = s.cap.as_ref().map(|c| c.peak_mb()).unwrap_or(0);
             if !tail.trim().is_empty() {
-                util::log("warn", &format!("recorder stopped; ffmpeg had said{}", said(&tail)));
+                util::log("warn", &format!("recorder stopped (ffmpeg peaked at {peak} MB); ffmpeg had said{}", said(&tail)));
+            } else {
+                util::log("info", &format!("recorder stopped (ffmpeg peaked at {peak} MB)"));
             }
         }
         let mut ring = self.ring.lock().unwrap();
@@ -1039,10 +1063,11 @@ mod tests {
     }
 
     /// Windows Graphics Capture may deliver frames at 4× the clip's rate (at exactly the rate it held back frames that
-    /// came a little early, and v0.4.0's clips stuttered), so fps must pick the clip's frames first, while they're
-    /// still on the GPU: after hwdownload, every extra frame would be copied to memory too (8 MB each at 1080p).
-    /// Scaling stays on the GPU (gfxcapture's resize_mode), never a CPU scale filter. The frame tests check the
-    /// smoothness on real hardware.
+    /// came a little early, and v0.4.0's clips stuttered), so the clip's frames are picked first, while they're still
+    /// on the GPU: after hwdownload, every extra frame would be copied to memory too (8 MB each at 1080p). But the
+    /// repeats that fill a still screen are made only after hwdownload, where they share one frame: made before it,
+    /// each was its own 8 MB in memory (12 GB after a couple of idle minutes). Scaling stays on the GPU (gfxcapture's
+    /// resize_mode), never a CPU scale filter. The frame tests check the smoothness on real hardware.
     #[test]
     fn gfx_capture_takes_4x_frames_and_keeps_the_clips_before_leaving_the_gpu() {
         for (fps, scaled) in [(60, true), (60, false), (30, true), (120, false)] {
@@ -1051,9 +1076,68 @@ mod tests {
             assert!(src.contains(&format!(":max_framerate={}:", fps * 4)), "4× the clip's rate: {src}");
             assert_eq!(src.contains("resize_mode=scale:width=1920:height=1080"), scaled, "scaled by Windows on the GPU: {src}");
             let vf = filters(&rest).expect("a filter chain");
-            assert!(vf.starts_with(&format!("fps={fps},hwdownload,")), "fps before hwdownload: {vf}");
+            let (gpu, memory) = vf.split_once("hwdownload,").expect("hwdownload");
+            assert!(gpu.starts_with("select=") && gpu.contains(&format!("round(t*{fps})")), "one frame a slot picked on the GPU: {vf}");
+            assert!(!gpu.contains("fps="), "no repeats made before hwdownload (each would be its own frame in memory): {vf}");
+            assert!(memory.contains(&format!("fps={fps},")), "the slots of a still screen filled after hwdownload: {vf}");
             assert!(!vf.contains("scale="), "no CPU scaling: {vf}");
         }
+    }
+
+    /// A still screen (Windows sends no frames) must not fill memory when it moves again: 20 s of nothing, then motion,
+    /// at 240 fps through the recorder's own filters (after hwupload: gfxcapture's frames are on the GPU too), with a
+    /// 1 GB memory cap like the recorder's. Up to v0.5.3 (fps before hwdownload) this needed ~10 GB and the cap stops
+    /// it, which also shows the cap works. Skipped without ffmpeg or a Direct3D 11 device.
+    #[test]
+    fn a_still_screen_doesnt_fill_memory() {
+        let Some(tools) = crate::ffmpeg::locate() else {
+            eprintln!("no ffmpeg here: skipped");
+            return;
+        };
+        let run = |vf: &str| {
+            let mut child = tools
+                .ffmpeg_cmd()
+                .args(["-v", "error", "-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx", "-f", "lavfi", "-i"])
+                .arg("testsrc2=s=1920x1080:r=240:d=3,format=bgra,setpts='PTS+if(gte(T,1),20/TB,0)'")
+                .arg("-vf")
+                .arg(format!("hwupload,{vf}"))
+                .args(["-c:v", "rawvideo", "-f", "null", "-"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let cap = crate::winutil::MemoryCap::new(&child, 1 << 30).unwrap();
+            let mut err = String::new();
+            let _ = child.stderr.take().unwrap().read_to_string(&mut err);
+            let ok = child.wait().unwrap().success();
+            (ok, err, cap.peak_mb())
+        };
+        let (_, rest) = video_pipeline("amf", true, 0, 60, (1920, 1080), false);
+        let (ok, err, peak) = run(filters(&rest).unwrap());
+        if !ok && !err.contains("Cannot allocate memory") && (err.contains("Device creation failed") || err.contains("D3D11")) {
+            eprintln!("no Direct3D 11 device here: skipped ({})", err.trim());
+            return;
+        }
+        assert!(ok, "the recorder's filters failed after a still screen (peaked at {peak} MB): {err}");
+        assert!(peak < 700, "the recorder's filters peaked at {peak} MB after a still screen");
+        let (old_ok, old_err, old_peak) = run("fps=60,hwdownload,format=bgra,setparams=color_trc=bt709:colorspace=bt709");
+        assert!(!old_ok && old_err.contains("Cannot allocate memory"), "v0.5.3's filters should hit the 1 GB cap (peaked at {old_peak} MB): {old_err}");
+    }
+
+    /// Each chunk keeps only the memory it uses: a keyframe chunk is given 4 MiB up front, and after a still screen a
+    /// burst of tiny chunks once held 1 GB for 12 MB of video.
+    #[test]
+    fn the_ring_keeps_no_room_it_doesnt_use() {
+        let wall0 = 9_000_000;
+        let mut ring = Ring { keep_ms: 61_500, ..Ring::default() };
+        record(&mut ring, 0, 60, wall0);
+        // A burst like the one after a still screen: a keyframe every frame for 4 s.
+        for f in 0..240u64 {
+            ring.push_packet(&pes(VIDEO_PID, 0xE0, (3600 + f) * 1500, true), wall0 + 60_000 + f * 1000 / 60);
+        }
+        let held: usize = ring.chunks.iter().map(|c| c.data.capacity()).sum();
+        assert!(ring.chunks.len() > 200, "{} chunks", ring.chunks.len());
+        assert!(held as f64 <= ring.bytes as f64 * 1.05, "{held} bytes held for {} bytes of chunks", ring.bytes);
     }
 
     /// NVENC's capture and scaler stay on the GPU; nothing is copied to memory.

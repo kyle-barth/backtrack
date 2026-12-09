@@ -261,7 +261,9 @@ fn variants(encoder: &str, gfx: bool, monitor: u32, size: (u32, u32), scaled: bo
     if gfx && src.contains(&fast) {
         let mut r = rest;
         let vf = r.iter().position(|a| a == "-vf").unwrap() + 1;
-        r[vf] = r[vf].replacen(&format!("fps={FPS},"), "", 1);
+        // v0.4.0 took Windows' frames as they came: no picking before hwdownload and no fps after it.
+        let after = r[vf].split_once("hwdownload,").expect("hwdownload").1.replacen(&format!("fps={FPS},"), "", 1);
+        r[vf] = format!("hwdownload,{after}");
         variants.push(("v0.4.0".to_string(), src.replacen(&fast, &format!("max_framerate={FPS}"), 1), r));
     }
     variants
