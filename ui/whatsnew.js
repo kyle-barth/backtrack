@@ -15,6 +15,12 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.4', date: '2026-12-10', title: 'Lighter on memory', items: [
+    { kind: 'fixed', text: 'Recording no longer fills your memory after a still screen', more: 'After a few idle minutes (a menu, a loading screen, a break), the recorder could take many gigabytes of RAM once the picture moved again. Now its memory stays flat. Just in case, it’s also capped at 3 GB, where the replay buffer restarts.', highlight: true },
+    { kind: 'improved', text: 'The replay buffer takes about half the memory', more: 'A 60-second buffer at 15 Mbps now uses about 120 MB instead of 250 MB.' },
+    { kind: 'improved', text: 'A simpler title bar and sidebar', more: 'The replay buffer pill and the Save now button are gone. Save a clip with your hotkey, or with Save clip in the tray menu.', highlight: true },
+    { kind: 'improved', text: 'Storage is in Settings now', more: 'See how much space your clips take, and which games take the most, in Settings → Folders.', go: '#settings-storage' },
+  ] },
   { version: '0.5.3', date: '2026-12-03', title: '20 MB for Discord', items: [
     { kind: 'improved', text: 'Discord exports can be 20 MB now', more: 'Discord doubled its free upload limit, so clips you share without Nitro can be longer or sharper. Your default size moves from 10 MB to 20 MB.', go: '#settings-exports', goLabel: 'Open export settings', highlight: true },
   ] },
