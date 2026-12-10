@@ -81,7 +81,7 @@ I checked the real branch by running the UI against a fake `window.__TAURI__` th
 
 ## What's wired
 
-- **Library:** everything is derived from `list_clips`: games (grouped by `gameId`, most clips first), counts, sizes, storage, Favourites, and "Shared to Discord" (`exports.length > 0`). The hero is the newest clip: "Just saved" plus the New badge when it's under 30 minutes old, otherwise "Newest clip". The library re-fetches on `library-changed`. There's a loading state for the slow first scan, an empty state (no folder, or no clips found) with a button to Settings, and an "FFmpeg not found" banner.
+- **Library:** everything is derived from `list_clips`: games (grouped by `gameId`, most clips first), counts, sizes, Favourites, and "Shared to Discord" (`exports.length > 0`). The hero is the newest clip: "Just saved" plus the New badge when it's under 30 minutes old, otherwise "Newest clip". The library re-fetches on `library-changed`. There's a loading state for the slow first scan, an empty state (no folder, or no clips found) with a button to Settings, and an "FFmpeg not found" banner.
   - **View all:** renders the whole game (all 155) in batches of 48 as you scroll; By date covers every clip, grouped by day and then by month.
   - **Clip actions:** favourite, Show in folder, and Move to Recycle Bin (a confirm dialog that names the file, with Cancel focused). They're in the editor and in a new right-click menu on library cards.
   - **Multi-select:** select clips (hover check, Ctrl/Shift+click, right-click → Select, a group's Select all, Space, Ctrl+A) and move them to the Recycle Bin in one go (`trash_check` first: when the Recycle Bin can't keep them the confirm says "Delete permanently"), with Undo (`restore_clips`); or add them to Favourites (`set_favourites`, with Undo).
@@ -97,9 +97,9 @@ I checked the real branch by running the UI against a fake `window.__TAURI__` th
   - **Save trimmed copy:** calls `save_trimmed_copy` and shows a toast with Show in folder.
   - **Quick send:** exports the planned range directly and lands on the done screen.
 - **Settings:**
-  - **Sharing & library:** export defaults (20/50/500/Custom/Original, custom MB, auto-copy, Quick send length) and clip folders (list with clip counts, Add via the folder picker, Open, remove with Undo). All save via `save_settings`. The FFmpeg status card shows the path or "not found".
+  - **Sharing & library:** export defaults (20/50/500/Custom/Original, custom MB, auto-copy, Quick send length) and clip folders (list with clip counts, Add via the folder picker, Open, remove with Undo). All save via `save_settings`. The FFmpeg status card shows the path or "not found". **Folders → Storage** totals the library's clips (from `list_clips`): a bar and legend with the three biggest games and the rest together.
   - **Capture:** live since phase 2, see below.
-- **Title bar:** `data-tauri-drag-region` sits on the bar and its non-interactive children, never on buttons. A mousedown fallback calls `startDragging()` for children that don't carry the attribute, and double-click toggles maximise. Minimise, maximise and close go through the bridge. The replay-buffer pill shows the recorder's real state (phase 2).
+- **Title bar:** `data-tauri-drag-region` sits on the bar and its non-interactive children, never on buttons. A mousedown fallback calls `startDragging()` for children that don't carry the attribute, and double-click toggles maximise. Minimise, maximise and close go through the bridge.
 
 ## UX review round 2: all 8 items fixed
 
@@ -119,7 +119,7 @@ None of these needed a new command. They're things the UI would use if the contr
 1. **No rename command.** The editor title is no longer clickable (the prototype's pencil/"Rename" affordance is gone).
 2. **Track volumes and mutes aren't persisted.** They aren't in `Clip.edits`, so the UI keeps them per clip for the session only. (The canvas and crop are saved since v0.4.9: `edits.canvas`, `edits.cropX`, `cropY`, `cropH`.) Suggested: `edits.tracks[]`.
 3. **No video codec on `Clip`.** WebView2 can't play some codecs (e.g. HEVC without the extension, possibly AV1). The UI only finds out when `<video>` errors, then shows "Preview unavailable · it still exports". A `videoCodec` field would let it warn earlier, and Clip details could show the codec again (the prototype's "H.264" was removed because it was invented).
-4. **No disk free space.** The storage card shows the clip folder instead of the prototype's "1.31 TB free".
+4. **No disk free space.** Settings → Folders → Storage shows the space the clips take, not the prototype's "1.31 TB free".
 5. **No per-folder status.** The UI can't tell "folder missing" from "folder has no clips", so the empty state and the folder rows cover both in one sentence. Suggested: `Settings.clipDirStatus[{path, exists, clips}]`.
 6. **FFmpeg can't be pointed at or re-detected** without a restart (`ffmpegPath` is read-only). The banner gives the backend's winget hint.
 7. **"Shared to Discord" counts trimmed copies.** As specified, it's `exports.length > 0`, but `save_trimmed_copy` also adds an `ExportRecord` (`preset: "lossless"`), so a clip with only a trimmed copy counts as shared. Filtering out `lossless` is a one-line change if wanted. Share activity labels these "Trimmed copy · lossless".
@@ -137,13 +137,9 @@ Contract: the "Phase 2: the recorder" section of `../API.md`. Everything below g
 
 ### What's wired
 
-- **Live state:** `recorder_status` at start-up, then every `recorder-status` event, drives the title-bar pill, the library card and the live parts of Settings. Ticks arrive about twice a second, so only the changing bits are touched (meters, gauge, wave, status line). A switch to `error` raises a toast with the message.
-- **Title-bar pill** (the approved design, now real):
-  - **On:** red dot, "Replay buffer on · last 60 s" and the save hotkey as key chips (amber when Windows refused that hotkey; the tooltip gives the reason). Clicking opens a menu with the live status, **Save now**, **Mark a moment** (`add_marker`), **Mute / Unmute mic** (`toggle_mic_mute`), **Turn off** and **Recorder settings**.
-  - **Starting:** a neutral spinner, "Starting replay buffer…".
-  - **Off:** grey "Replay buffer off"; clicking turns it on (`set_buffer`).
-  - **Error:** amber "Recorder error"; the menu shows the message, **Try again**, **Turn off** and **Settings**.
-- **Library card** (the approved design): the switch calls `set_buffer`. The mini wave scrolls with max(Game, Mic) from `status.tracks[].level`, one bar per tick, with the last three bars red for "now". A thin gauge shows `filledSecs / bufferSecs`; the footer says "Saves the last 60 s" and "45 s ready" or "Full". **Save now** (with the hotkey chips) calls `save_replay { secs: null }`. The subtitle reads "Recording · 1080p60" (plus "mic muted"), and the tooltip has the size, fps and encoder.
+- **Live state:** `recorder_status` at start-up, then every `recorder-status` event, drives the library card and the live parts of Settings. Ticks arrive about twice a second, so only the changing bits are touched (meters, gauge, wave, status line). A switch to `error` raises a toast with the message and **Restart Backtrack**.
+- **No replay buffer controls in the title bar, and no Save now button:** the save hotkey and the tray menu's **Save clip** save clips; the library card, Settings → Capture and the tray show the state.
+- **Library card** (the approved design): the switch calls `set_buffer`. The mini wave scrolls with max(Game, Mic) from `status.tracks[].level`, one bar per tick, with the last three bars red for "now". A thin gauge shows `filledSecs / bufferSecs`; the footer says "Saves the last 60 s" and "45 s ready" or "Full". The subtitle reads "Recording · 1080p60" (plus "mic muted"), and the tooltip has the size, fps and encoder.
 - **clip-saved:** shows "Clip saved · Rocket League · 60 s" with **Open**. If `library-changed` hasn't indexed the file yet, Open waits for it (matched on `path`, case-insensitive, for up to 30 s) and then opens the clip in the editor. The library's hero then shows it as "Just saved". Markers from the Mark hotkey arrive through `clip.edits.markers` like GG's, so the editor shows them and trims snap to them.
 - **Settings → Capture** (restored to the approved two-column layout; the "coming soon" note and SOON chip are gone). Every control saves `settings.recorder` via `save_settings`, except the on/off switch, which uses `set_buffer`. A toast says when the buffer restarted.
   - **Header:** a live status card shows the state, game, encoder and RAM, or the error.

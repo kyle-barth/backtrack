@@ -156,7 +156,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .app{height:100vh;display:grid;grid-template-rows:37px minmax(0,1fr)}
 /* 37px = a 36px band above the 1px bottom border: even, like everything in it (pill 26, buttons 28, logo 20, window
    buttons 36), so each sits exactly in the middle. In a 35px band they all landed half a pixel low. */
-.titlebar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:37px;background:var(--bg-0);border-bottom:1px solid var(--line-1);-webkit-app-region:drag;position:relative;z-index:20}
+.titlebar{display:grid;grid-template-columns:1fr auto;align-items:center;height:37px;background:var(--bg-0);border-bottom:1px solid var(--line-1);-webkit-app-region:drag;position:relative;z-index:20}
 .tb-left{display:flex;align-items:center;gap:10px;padding:0 16px 0 12px;min-width:0}
 .brand{flex:none}
 .brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:13px;letter-spacing:.01em}
@@ -168,7 +168,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .brand .ver{-webkit-app-region:no-drag;display:inline-flex;align-items:center;gap:6px;height:22px;margin:0 0 0 -3px;padding:0 6px 1px;border-radius:var(--r-sm);font-weight:500;font-size:11.5px;letter-spacing:0;color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background .12s,color .12s}
 .brand .ver:hover,.brand .ver[aria-expanded=true]{background:var(--bg-3);color:var(--text-1)}
 .brand .ver[aria-expanded=true]::after{display:none}   /* no tooltip under its own popover */
-/* a long game name ends in "…" before it can reach the replay buffer pill (16px of air on the right of the column) */
+/* a long game name ends in "…" before it can reach the buttons on the right (16px of air on the right of the column) */
 .crumb{position:relative;top:-.5px;min-width:0;padding-left:9px;color:var(--text-3);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .crumb::before{content:"";position:absolute;left:0;top:50%;width:1px;height:14px;margin-top:-6.5px;background:var(--line-2)}   /* back down the half pixel: the line stays centred */
 .tb-right{display:flex;justify-content:flex-end;align-items:center;height:100%}
@@ -183,16 +183,11 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 /* Title bar labels: Segoe UI's capitals sit half a pixel below the middle of their line box, so centring the box left
    every label low. Lifting the text (never the icons or boxes) half a pixel centres it: exact at 125 %, the nearest
    pixel at 100 % and 150 % (a 9px capital can't split 36px evenly), 1px off at 200 % instead of 2. Also .crumb and .ver. */
-.tb-set .lbl,.buffer-pill b,.buffer-pill>span:not([class]){position:relative;top:-.5px}
+.tb-set .lbl{position:relative;top:-.5px}
 .win{-webkit-app-region:no-drag;display:grid;place-items:center;width:46px;height:36px;color:var(--text-2)}
 .win:hover{background:var(--bg-3);color:var(--text-1)}
 .win.close:hover{background:#c42b1c;color:#fff}
 .win svg.i{width:16px;height:16px}
-.buffer-pill{-webkit-app-region:no-drag;display:flex;align-items:center;gap:8px;height:26px;padding:0 4px 0 10px;border-radius:13px;background:var(--bg-2);border:1px solid var(--line-2);font-size:12px;color:var(--text-2);white-space:nowrap}
-.buffer-pill:hover{border-color:var(--line-3);color:var(--text-1)}
-.buffer-pill b{color:var(--text-1);font-weight:600}
-.buffer-pill kbd{height:18px;min-width:18px;font-size:10.5px;background:var(--bg-4)}
-.buffer-pill .kb{display:flex;gap:3px;padding-left:6px;border-left:1px solid var(--line-2)}
 /* The recording dot doesn't pulse. A pulse kept the page drawing: as a smooth box-shadow animation at the monitor's
    refresh rate (360 times a second here) it took a fifth of the GPU, even in the tray; stepped, or from a 10 Hz
    timer, still ~4.6% of a CPU core while focused, against 0.3% with this static ring. */
@@ -232,16 +227,6 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .buf-card.off .bc-wave i{background:var(--bg-5)!important;opacity:1}
 .buf-card.off .bc-foot{color:var(--text-3)}
 .buf-pill-off .rec-dot{background:var(--text-3);box-shadow:none;animation:none}
-.storage{margin-top:10px;padding:14px;border-radius:var(--r-lg);background:var(--bg-2);border:1px solid var(--line-1)}
-.st-top{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:10px}
-.st-top b{font-size:15px;font-weight:650}
-.st-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;gap:2px;margin-bottom:10px}
-.st-bar i{display:block;height:100%}
-.st-legend{display:grid;grid-template-columns:1fr auto;gap:4px 8px;font-size:12px;color:var(--text-2)}
-.st-legend span{display:flex;align-items:center;gap:6px}
-.st-legend span::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--c)}
-.st-legend em{font-style:normal;color:var(--text-3);font-variant-numeric:tabular-nums;text-align:right}
-.st-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--line-1);font-size:12px;color:var(--text-3);display:flex;align-items:center;gap:6px}
 
 .lib-main{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0}
 .lib-head{display:flex;align-items:center;gap:12px;padding:20px 28px 12px}
@@ -960,12 +945,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 /* =========================================================
    Phase 1 wiring: real data states (same tokens, no new look)
    ========================================================= */
-/* ---------- phase 2: recorder states (pill, sidebar card, popover, settings) ---------- */
-.buffer-pill.nokb{padding-right:12px}
-.buffer-pill.off b{color:var(--text-2)}
-.buffer-pill.err{border-color:rgba(246,195,80,.4)}
-.buffer-pill.err b{color:var(--warn)}
-.buffer-pill .kb.bad kbd{color:var(--warn);border-color:rgba(246,195,80,.4)}
+/* ---------- phase 2: recorder states (sidebar card, settings) ---------- */
 .rec-dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(246,195,80,.2);animation:none}
 .rec-dot.starting{width:9px;height:9px;background:transparent;box-shadow:none;border:2px solid var(--bg-5);border-top-color:var(--text-2);animation:spin .9s linear infinite}
 .bc-gauge{height:3px;margin:0 0 8px;border-radius:2px;background:var(--bg-5);overflow:hidden}
@@ -974,23 +954,14 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .bc-gauge i{display:block;width:0;height:100%;border-radius:2px;background:var(--accent)}
 .buf-card.off .bc-gauge i,.buf-card.err .bc-gauge i{background:var(--text-4)}
 .bc-foot #bcReady{color:var(--text-3);font-variant-numeric:tabular-nums}
-.bc-save{width:100%;margin-top:9px;gap:7px;padding:0 6px 0 10px}
-.bc-save svg{color:var(--accent)}
-.bc-save .kb{display:flex;gap:3px;margin-left:auto}
-.bc-save kbd{height:18px;min-width:18px;font-size:10.5px}
-.bc-save[disabled] svg{color:var(--text-3)}
 .buf-card.err{background:linear-gradient(180deg,rgba(246,195,80,.07),rgba(246,195,80,0) 70%),var(--bg-2)}
 .buf-card.err #bcSub{color:var(--warn)}
 .buf-card.err .bc-wave i{background:var(--bg-5)!important;opacity:1}
 .buf-card.err .bc-foot{color:var(--text-3)}
 .pop-head{display:flex;gap:10px;align-items:flex-start;max-width:320px;padding:8px 10px 10px;margin-bottom:4px;border-bottom:1px solid var(--line-1);font-size:12px;color:var(--text-3);line-height:1.4}
-.pop-head .rec-dot{margin-top:4px}
 .pop-head b{display:block;color:var(--text-1);font-size:13px;font-weight:650}
-.pop-head .perr{display:block;margin-top:4px;color:var(--warn);user-select:text}
 .pop-sep{height:1px;margin:4px 6px;background:var(--line-1)}
 .pop button[disabled]{opacity:.45;pointer-events:none}
-.pop.recpop{width:340px}
-.pop.recpop .pop-head{max-width:none}
 /* settings: live status, hotkeys, sources */
 .status-card .rec-dot{flex:none}
 .status-card.err b{color:var(--warn)}
@@ -1076,6 +1047,16 @@ img.tim.fit{object-fit:contain!important;background:#000}
 .pathbox span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .sl b.fp{overflow:hidden;text-overflow:ellipsis;user-select:text}
 .srow .icon-btn{flex:none}
+/* Folders → Storage: the space the library's clips take, the biggest three games and the rest */
+.srow.st-row{display:block;padding:15px 18px 16px}
+.st-top{display:flex;align-items:baseline;gap:7px;margin-bottom:12px;font-size:12.5px;color:var(--text-3)}
+.st-top b{font-size:20px;font-weight:650;color:var(--text-1)}
+.st-bar{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px;margin-bottom:12px}
+.st-bar i{display:block;height:100%}
+.st-legend{display:flex;flex-wrap:wrap;gap:6px 24px;font-size:12.5px;color:var(--text-2)}
+.st-legend span{display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap}
+.st-legend span::before{content:"";flex:none;width:9px;height:9px;border-radius:2px;background:var(--c)}
+.st-legend em{font-style:normal;color:var(--text-3);font-variant-numeric:tabular-nums}
 .num{display:flex;align-items:center;gap:6px;flex:none;font-size:12.5px;color:var(--text-3)}
 .num input{width:72px;height:32px;padding:0 10px;border-radius:var(--r-sm);background:var(--bg-1);border:1px solid var(--line-2);outline:0;font-weight:600;font-variant-numeric:tabular-nums;user-select:text}
 .num input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -1091,8 +1072,6 @@ img.tim.fit{object-fit:contain!important;background:#000}
 .sn-h .tag{margin-left:6px;vertical-align:1px}
 .toast{max-width:calc(100vw - 48px)}
 #toastMsg{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.st-foot span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.st-legend span{min-width:0;white-space:nowrap;overflow:hidden}
 
 /* =========================================================
    Library multi-select (Move to Recycle Bin for many clips)
@@ -1277,9 +1256,6 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   .ec-note{margin-top:-2px}
   .buf-card{padding:9px 12px 9px}
   .bc-wave{height:22px;margin:7px 0 6px}
-  .st-legend{display:none}
-  .st-top{margin-bottom:8px}
-  .storage{padding:12px 14px}
   .set-main{padding:22px 32px 36px}
   .srow{min-height:52px;padding:7px 18px}
   .sgrp{margin-top:22px}
@@ -1390,8 +1366,6 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
       <div class="brand" data-tauri-drag-region><svg data-tauri-drag-region><use href="#logo"/></svg><span class="wordmark" data-tauri-drag-region>Backtrack</span><button class="ver" id="appVer" aria-haspopup="dialog" aria-expanded="false" data-tip-pos="b" hidden></button></div>
       <div class="crumb" id="crumb" data-tauri-drag-region></div>
     </div>
-    <!-- replay buffer state from recorder-status (app.js renderPill) -->
-    <button class="buffer-pill off nokb" id="bufferPill" data-tip-pos="b" aria-haspopup="menu"><span class="rec-dot off"></span><b>Replay buffer</b></button>
     <div class="tb-right" data-tauri-drag-region>
       <button class="tb-set primary" id="tbSupport" aria-label="Support Backtrack" aria-description="Opens in your browser" data-tip="Support Backtrack" data-tip-pos="b"><svg class="i"><use href="#i-heart"/></svg><span class="lbl">Support</span></button>
       <button class="tb-set" id="tbSettings"><svg class="i"><use href="#i-gear"/></svg><span class="lbl">Settings</span></button>
@@ -1410,17 +1384,10 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
         <div class="bc-wave" id="bcWave" aria-hidden="true"></div>
         <div class="bc-gauge" id="bcGauge" aria-hidden="true"><i id="bcFill"></i></div>
         <div class="bc-foot"><span id="bcFoot"></span><span id="bcReady"></span></div>
-        <button class="btn sm bc-save" id="bcSave"><svg class="i xs"><use href="#i-bolt"/></svg>Save now<span class="kb" id="bcKeys"></span></button>
       </div>
       <div class="side-group" id="sideTop"></div>
       <div class="side-label"><span class="cap">Games</span><span class="muted" style="font-size:12px">Most clips first</span></div>
       <div class="side-games side-group" id="sideGames"></div>
-      <div class="storage" id="storage">
-        <div class="st-top"><span class="cap">Storage</span><span id="stTotal"></span></div>
-        <div class="st-bar" id="stBar"></div>
-        <div class="st-legend" id="stLegend"></div>
-        <div class="st-foot" id="stFoot"></div>
-      </div>
     </aside>
     <main class="lib-main">
       <div class="lib-head">
@@ -1616,7 +1583,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
         <button class="sn" data-page="hotkeys" tabindex="-1" data-find="hotkey hotkeys shortcut shortcuts keybind keybinds keybinding keyboard keys bind"><svg class="i"><use href="#i-keyboard"/></svg><span class="sn-t">Hotkeys</span><span class="sn-st warn" id="snHk"></span></button>
         <button class="sn" data-page="audio" tabindex="-1" data-find="sound volume"><svg class="i"><use href="#i-wave"/></svg><span class="sn-t">Audio</span><span class="sn-st" id="snAu"></span></button>
         <button class="sn" data-page="exports" tabindex="-1" data-find="export share sharing"><svg class="i"><use href="#i-upload"/></svg><span class="sn-t">Exports</span><span class="sn-st warn" id="snEx"></span></button>
-        <button class="sn" data-page="folders" tabindex="-1" data-find="folder"><svg class="i"><use href="#i-folder"/></svg><span class="sn-t">Folders</span><span class="sn-st warn" id="snFo"></span></button>
+        <button class="sn" data-page="folders" tabindex="-1" data-find="folder storage disk space"><svg class="i"><use href="#i-folder"/></svg><span class="sn-t">Folders</span><span class="sn-st warn" id="snFo"></span></button>
         <button class="sn" data-page="app" tabindex="-1" data-find="startup start windows update updates"><svg class="i"><use href="#i-power"/></svg><span class="sn-t">Startup &amp; updates</span></button>
       </div>
       <div class="find-list" id="setFindList" role="listbox" aria-label="Matching settings" hidden></div>
@@ -1692,8 +1659,19 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
 
       <!-- Folders: where new files go, and which folders the library shows -->
       <div class="set-page" data-page="folders" role="region" aria-labelledby="h-folders" hidden>
-        <header class="pg-head"><h2 id="h-folders" tabindex="-1">Folders</h2><p>Where Backtrack saves files, and which folders your library shows.</p></header>
-        <section class="sgrp" id="s-storage" aria-labelledby="h-saving">
+        <header class="pg-head"><h2 id="h-folders" tabindex="-1">Folders</h2><p>How much space your clips take, where Backtrack saves files, and which folders your library shows.</p></header>
+        <section class="sgrp" id="s-storage" aria-labelledby="h-storage">
+          <h3 class="sg-h" id="h-storage">Storage</h3>
+          <div class="scard">
+            <div class="srow st-row" data-label="Storage" data-find="space used how much size gb clips games biggest largest full drive" data-alias="disk space">
+              <div class="st-top" id="stTotal"></div>
+              <div class="st-bar" id="stBar" aria-hidden="true"></div>
+              <div class="st-legend" id="stLegend"></div>
+            </div>
+          </div>
+          <p class="sg-note">The clips in your library's folders, by game. Exports are counted under Save exports to.</p>
+        </section>
+        <section class="sgrp" id="s-saving" aria-labelledby="h-saving">
           <h3 class="sg-h" id="h-saving">Saving</h3>
           <div class="scard">
             <div class="srow" id="r-clipsdir" data-find="save clips to folder location where recordings path change open" data-alias="storage disk space"><div class="sl"><b>Save clips to</b><span id="clipsStats"></span></div><span class="pathbox" id="clipsDirBox"><svg class="i xs"><use href="#i-folder"/></svg><span id="clipsDir"></span></span><button class="btn sm" id="openClipsDir">Open</button><button class="btn sm" id="changeClipsDir">Change…</button></div>

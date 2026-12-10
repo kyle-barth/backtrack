@@ -256,20 +256,8 @@ function renderSide(){
   $('#sideTop').innerHTML=top.map(([id,icn,l,n])=>`<button class="side-item${lib.filter===id?' on':''}" data-f="${id}">${ic(icn)}<span class="nm">${l}</span><span class="n">${ready?n:''}</span></button>`).join('');
   $('#sideGames').innerHTML=S.games.length?S.games.map(g=>`<button class="side-item${lib.filter===g.id?' on':''}" data-f="${esc(g.id)}" title="${esc(g.name)}">${gameIcon(g,'gi')}<span class="nm">${esc(g.name)}</span><span class="sel-n" data-seln="${esc(g.id)}"></span><span class="n">${g.count}</span></button>`).join('')
     :`<div class="side-empty">${ready?'No games yet':S.loaded?'':'Loading…'}</div>`;
-  renderStorage();renderBufCard();markSide();
+  renderBufCard();markSide();
   const fb=fk&&$(`.side [data-f="${CSS.escape(fk)}"]`);if(fb)fb.focus({preventScroll:true});
-}
-function renderStorage(){
-  const total=S.clips.reduce((s,c)=>s+c.sizeBytes,0),n=S.clips.length;
-  $('#stTotal').innerHTML=S.loaded?`<b class="tnum">${fmtTotal(total)}</b> <span class="muted" style="font-size:12px">· ${n} clip${n===1?'':'s'}</span>`:'<span class="muted" style="font-size:12px">Scanning…</span>';
-  const by=[...S.games].sort((a,b)=>b.bytes-a.bytes),top=by.slice(0,3),rest=by.slice(3);
-  const cols=['var(--lane-game)','var(--lane-voice)','var(--lane-mic)'];
-  const segs=top.map((g,i)=>[g.name,g.bytes,cols[i]]);
-  if(rest.length)segs.push([`${rest.length} other game${rest.length>1?'s':''}`,rest.reduce((s,g)=>s+g.bytes,0),'var(--bg-5)']);
-  $('#stBar').innerHTML=total?segs.map(s=>`<i style="width:${(s[1]/total*100).toFixed(2)}%;background:${s[2]}"></i>`).join(''):'<i style="width:100%;background:var(--bg-5)"></i>';
-  $('#stLegend').innerHTML=segs.map(s=>`<span style="--c:${s[2]}" title="${esc(s[0])}">${esc(s[0])}</span><em>${fmtTotal(s[1])}</em>`).join('');
-  const dirs=S.settings?S.settings.clipDirs:[];
-  $('#stFoot').innerHTML=dirs.length?`${ic('folder','xs')}<span class="nm" title="${esc(dirs.join('\n'))}">${esc(shortPath(dirs[0],30))}${dirs.length>1?` +${dirs.length-1}`:''}</span>`:`${ic('folder','xs')}<span>No clip folder set</span>`;
 }
 /* The part kept by a trim in the editor (saved In/Out), or null when the whole clip is in. */
 function trimOf(c){
@@ -338,8 +326,9 @@ function ffBanner(){
 function emptyHTML(){
   const r=recCfg(),st=REC.status,hk=r&&r.hotkeys.save,len=r?fmtBuf(r.bufferSecs):'';
   const others=S.settings.clipDirs.filter(d=>!(r&&sameDir(d,r.clipsDir)));
-  const how=!r?'':st&&st.state==='on'?(hk?`Press ${kbdHTML(hk)} in a game to save the last ${len}.`:`Use <b>Save now</b> on the left to save the last ${len}.`)
-    :`Turn on the replay buffer on the left, then press ${hk?kbdHTML(hk):'Save now'} in a game to save the last ${len}.`;
+  const save=hk?`press ${kbdHTML(hk)} in a game`:'use <b>Save clip</b> in the tray menu';
+  const how=!r?'':st&&st.state==='on'?`${save[0].toUpperCase()}${save.slice(1)} to save the last ${len}.`
+    :`Turn on the replay buffer on the left, then ${save} to save the last ${len}.`;
   const more=others.length?`Backtrack also looked in <code>${esc(others.join(', '))}</code>. If that folder moved, choose its new location in Settings.`
     :'Already have clips from SteelSeries GG? Add your <code>Videos\\SteelSeries Moments</code> folder in Settings.';
   return `<div class="empty"><div class="empty-ico">${ic('clips')}</div><b>No clips yet</b><p>${how} ${more}</p><button class="btn" data-go="settings-folders">${ic('folder','sm')}Add a clip folder</button></div>`;
@@ -1882,8 +1871,20 @@ function keepFocus(box,attrs,html,fallback){
   setHTML(box,html);
   if(k&&!box.contains(document.activeElement)){const t=$(`[${k}="${CSS.escape(v)}"]`,box)||fallback();if(t)t.focus({preventScroll:true});}
 }
+/* Folders → Storage: the space the library's clips take, the biggest three games by name and the rest together */
+function renderStorage(){
+  const total=S.clips.reduce((s,c)=>s+c.sizeBytes,0),n=S.clips.length;
+  setHTML($('#stTotal'),S.loaded?`<b class="tnum">${fmtTotal(total)}</b><span>· ${n} clip${n===1?'':'s'}</span>`:'<span>Scanning…</span>');
+  const by=[...S.games].sort((a,b)=>b.bytes-a.bytes),top=by.slice(0,3),rest=by.slice(3);
+  const cols=['var(--lane-game)','var(--lane-voice)','var(--lane-mic)'];
+  const segs=top.map((g,i)=>[g.name,g.bytes,cols[i]]);
+  if(rest.length)segs.push([`${rest.length} other game${rest.length>1?'s':''}`,rest.reduce((s,g)=>s+g.bytes,0),'var(--bg-5)']);
+  setHTML($('#stBar'),total?segs.map(s=>`<i style="width:${(s[1]/total*100).toFixed(2)}%;background:${s[2]}" title="${esc(s[0])} · ${fmtTotal(s[1])}"></i>`).join(''):'<i style="width:100%;background:var(--bg-5)"></i>');
+  setHTML($('#stLegend'),segs.map(s=>`<span style="--c:${s[2]}">${esc(s[0])}<em>${fmtTotal(s[1])}</em></span>`).join(''));
+}
 function renderSettings(){
   const s=S.settings;if(!s)return;const r=s.recorder;
+  renderStorage();
   const ff=s.ffmpegPath;
   $('#ffStatus').innerHTML=ff?`${ic('check-c','ok')}<div><b>FFmpeg ready</b><span title="${esc(ff)}">${esc(shortPath(ff,64))}</span></div>`
     :`${ic('alert','warn')}<div><b>FFmpeg not found</b><span>Exports need it. Install it with <code>${FF_CMD}</code>, then restart Backtrack.</span></div>`;
@@ -2013,7 +2014,7 @@ $('#changeExDir').addEventListener('click',async()=>{
    a deep link can also name a section on a page (#settings-capture is the replay buffer at the top of Recording). */
 const SPAGES=['recording','hotkeys','audio','exports','folders','app'];
 const DEEP={capture:['recording','s-capture'],recorder:['recording','s-capture'],buffer:['recording','s-buffer'],video:['recording','s-video'],quality:['recording','s-video'],encoder:['recording','s-encoder'],
-  export:['exports'],sharing:['exports'],ffmpeg:['exports','s-ffmpeg'],folders:['folders','s-folders'],storage:['folders','s-storage'],files:['folders','s-storage'],startup:['app'],updates:['app','s-updates']};
+  export:['exports'],sharing:['exports'],ffmpeg:['exports','s-ffmpeg'],folders:['folders','s-folders'],storage:['folders','s-storage'],files:['folders','s-saving'],startup:['app'],updates:['app','s-updates']};
 let setPage='recording';
 function showSetPage(p){
   if(!SPAGES.includes(p))p='recording';
@@ -2054,7 +2055,7 @@ $('#snList').addEventListener('keydown',e=>{if(!/^(ArrowDown|ArrowUp|Home|End)$/
 $('#snList').addEventListener('focusout',e=>{if(!$('#snList').contains(e.relatedTarget))rove($('.sn.on'));});
 
 /* Find a setting (Ctrl+K): every row on every page, matched on its label, its hint and a few extra words (data-find),
-   plus the words people use for it that count as much as its label (data-alias: "smaller" is Bitrate, "storage" is Save clips to).
+   plus the words people use for it that count as much as its label (data-alias: "smaller" is Bitrate, "disk space" is Storage).
    Results replace the topic list while there's a query; Enter or a click opens the page, scrolls to the row,
    highlights it briefly and puts keyboard focus on its control. */
 const findEl=$('#setFind'),findList=$('#setFindList');let findHits=[],findAt=0,findFrom=null;
@@ -2123,9 +2124,9 @@ $('#tbSettings').addEventListener('click',()=>go('settings'));
 $('#tbSupport').addEventListener('click',()=>BT.openSupport().then(()=>toast('Opening the support page in your browser…','heart'),e=>fail("Couldn't open the support page",e)));
 
 /* ================================================================== RECORDER (phase 2)
-   recorder-status arrives about every 500 ms while the buffer is on; it drives the title-bar pill,
-   the library's replay-buffer card and the live parts of Settings (status, meters, hotkey errors). */
-const REC={status:null,devices:null,monitors:null,wave:Array(44).fill(0),hkSig:'',pendingOpen:null,lastPill:''};
+   recorder-status arrives about every 500 ms while the buffer is on; it drives the library's replay-buffer card
+   and the live parts of Settings (status, meters, hotkey errors). */
+const REC={status:null,devices:null,monitors:null,wave:Array(44).fill(0),hkSig:'',pendingOpen:null};
 const recCfg=()=>S.settings&&S.settings.recorder;
 function saveRecorder(patch,okToast){const r=recCfg();if(!r)return Promise.resolve();return saveSettings({recorder:Object.assign({},r,patch)},okToast);}
 const fmtBuf=s=>s>=120&&s%60===0?(s/60)+' min':Math.round(s)+' s';
@@ -2159,60 +2160,7 @@ function applyStatus(st){
 function restartApp(){BT.restartApp().catch(e=>fail("Couldn't restart Backtrack",e));}
 /* starting after a failure: the recorder says why it's restarting in .error (e.g. "Graphics driver reset · restarting") */
 const restarting=st=>!!(st&&st.state==='starting'&&st.error);
-function renderRecorder(){
-  renderPill();renderBufCard();renderRecLive();
-  // an open recorder menu keeps its status line live (rewritten only when the text changes)
-  if(popEl&&popEl.classList.contains('recpop')){const h=$('.pop-head',popEl),html=recHead();if(h&&h.dataset.h!==html){h.innerHTML=html;h.dataset.h=html;}}
-}
-/* ---------- title-bar pill */
-function renderPill(){
-  const p=$('#bufferPill'),st=REC.status,r=recCfg();
-  let cls='buffer-pill off nokb',html='<span class="rec-dot off"></span><b>Replay buffer</b>',tip='Checking the recorder…';
-  if(st&&r){
-    const len=fmtBuf(r.bufferSecs),hk=r.hotkeys.save,hs=hkState('save'),ok=!hs||hs.ok;
-    if(st.state==='on'){cls='buffer-pill'+(hk?'':' nokb');html=`<span class="rec-dot"></span><b>Replay buffer on</b><span>· last ${len}</span>${hk?`<span class="kb${ok?'':' bad'}">${kbdHTML(hk)}</span>`:''}`;
-      tip=!hk?'No save hotkey · click to save or change it':ok?`${hk} saves the last ${len} · click for more`:`${hk} isn't working: ${hs.error}`;}
-    else if(restarting(st)){html='<span class="rec-dot starting"></span><b>Restarting replay buffer…</b>';tip=st.error;}
-    else if(st.state==='starting'){html='<span class="rec-dot starting"></span><b>Starting replay buffer…</b>';tip='The recorder is starting';}
-    else if(st.state==='error'){cls='buffer-pill err nokb';html='<span class="rec-dot warn"></span><b>Recorder error</b>';tip='Click for details';}
-    else{html='<span class="rec-dot off"></span><b>Replay buffer off</b>';tip='Click to turn it on';}
-  }
-  const sig=cls+html+tip;if(sig===REC.lastPill)return;REC.lastPill=sig;
-  p.className=cls;p.innerHTML=html;p.dataset.tip=tip;p.setAttribute('aria-label',p.textContent.trim()+'. '+tip);
-}
-function recHead(){
-  const st=REC.status,r=recCfg();if(!st||!r)return '';
-  if(st.state==='on'){const f=Math.min(r.bufferSecs,Math.floor(st.filledSecs));
-    return `<span class="rec-dot"></span><div><b>Replay buffer on</b>${esc([st.game,`${f>=r.bufferSecs?'full':`${f} of ${fmtBuf(r.bufferSecs)} ready`}`,`${fmtMem(st.memoryMb)} RAM`].filter(Boolean).join(' · '))}<br>${esc(`${st.height}p${st.fps} · ${st.encoder}`)}${st.micMuted?'<br>Mic muted in recordings':''}</div>`;}
-  if(st.state==='error')return `<span class="rec-dot warn"></span><div><b>Recorder error</b><span class="perr">${esc(st.error||'Something went wrong.')}</span></div>`;
-  if(restarting(st))return `<span class="rec-dot starting"></span><div><b>Restarting the replay buffer…</b>${esc(st.error)}</div>`;
-  if(st.state==='starting')return '<span class="rec-dot starting"></span><div><b>Starting the replay buffer…</b>It keeps the last '+fmtBuf(r.bufferSecs)+' once it’s running</div>';
-  return '<span class="rec-dot off"></span><div><b>Replay buffer off</b>The save hotkey does nothing until it’s on</div>';
-}
-function openRecMenu(anchor,o={}){   // o.restart: also offer Restart Backtrack, with the focus on it (a What's new link)
-  if(popEl&&popEl.classList.contains('recpop')){closePop();return;}
-  const st=REC.status,r=recCfg();if(!st||!r)return;const on=st.state==='on',hk=r.hotkeys,items=[];
-  if(on){
-    items.push({k:'save',icon:'bolt',label:'Save now',sub:`Up to the last ${fmtBuf(r.bufferSecs)}`,right:hk.save,disabled:st.filledSecs<1});
-    items.push({k:'mark',icon:'flag',label:'Mark a moment',sub:'The next clip gets a marker here',right:hk.mark});
-    if(r.micEnabled)items.push({k:'mic',icon:st.micMuted?'mic':'vol-x',label:st.micMuted?'Unmute mic':'Mute mic',sub:'In recordings only, not in Discord',right:hk.muteMic});
-  }
-  if(st.state==='error')items.push({k:'retry',icon:'reset',label:'Try again'});
-  if(st.state==='error'||restarting(st)||o.restart)items.push({k:'restart',icon:'replay',label:'Restart Backtrack',sub:'Starts the app, recorder and window afresh'});
-  items.push(st.state==='off'?{k:'on',icon:'power',label:'Turn on',right:hk.toggle}:{k:'off',icon:'power',label:'Turn off',sub:'The save hotkey stops working',right:hk.toggle});
-  items.push({sep:true},{k:'settings',icon:'gear',label:'Recorder settings'});
-  popKeys(openPop(anchor,items,it=>{
-    if(it.k==='save')saveNow();
-    else if(it.k==='mark')BT.addMarker().then(()=>toast('Marked · the next clip you save gets a marker here','flag'),e=>fail("Couldn't mark the moment",e));
-    else if(it.k==='mic')toggleMic();
-    else if(it.k==='retry'||it.k==='on')setBufferEnabled(true);
-    else if(it.k==='off')setBufferEnabled(false);
-    else if(it.k==='restart')restartApp();
-    else if(it.k==='settings')go('settings-capture');
-  },'left',null,{head:recHead(),cls:'recpop'}),anchor);   // the menu takes the keyboard focus; Esc gives it back to the pill
-  if(o.restart){const b=$$('.recpop button').find(x=>x.textContent.startsWith('Restart Backtrack'));if(b)b.focus();}
-}
-$('#bufferPill').addEventListener('click',e=>{const st=REC.status;if(!st)return;if(st.state==='off'&&!(popEl&&popEl.classList.contains('recpop'))){setBufferEnabled(true);return;}openRecMenu(e.currentTarget);});
+function renderRecorder(){renderBufCard();renderRecLive();}
 /* ---------- library sidebar card */
 function syncBufferSwitches(){const r=recCfg(),on=!!(r&&r.enabled);$$('[data-sw="buffer"]').forEach(s=>{s.classList.toggle('on',on);s.setAttribute('aria-checked',on);});}
 function renderBufCard(){
@@ -2231,7 +2179,6 @@ function renderBufCard(){
   $('#bcGauge').title=on?`${Math.floor(filled)} of ${len} buffered`:'';
   setHTML($('#bcFoot'),`Saves the last <b>${len}</b>`);
   const ready=on?(filled>=r.bufferSecs-.5?'Full':`${Math.floor(filled)} s ready`):'',re=$('#bcReady');if(re.textContent!==ready)re.textContent=ready;
-  $('#bcSave').disabled=!on||filled<1;setHTML($('#bcKeys'),kbdHTML(r.hotkeys.save));
   syncBufferSwitches();
 }
 function setHTML(el,h){if(el.dataset.h!==h){el.innerHTML=h;el.dataset.h=h;}}
@@ -2246,8 +2193,6 @@ async function setBufferEnabled(on){
   finally{bufBusy=false;}
 }
 $$('[data-sw="buffer"]').forEach(s=>s.addEventListener('click',()=>{const r=recCfg();if(r)setBufferEnabled(!r.enabled);}));
-async function saveNow(){try{await BT.saveReplay(null);}catch(e){fail("Couldn't save a clip",e);}}   // clip-saved brings the toast
-$('#bcSave').addEventListener('click',saveNow);
 function toggleMic(){BT.toggleMicMute().then(st=>{applyStatus(st);toast(st.micMuted?'Mic muted in recordings · Discord still hears you':'Mic is recorded again',st.micMuted?'vol-x':'mic');},e=>fail("Couldn't change the mic",e));}
 /* ---------- settings: live parts */
 function renderRecLive(){
@@ -2608,12 +2553,10 @@ function markNotesRead(){
   st.seen=st.version;BT.setNotesState({seen:st.version}).catch(e=>BT.log('warn','set_notes_state failed: '+errMsg(e)));
 }
 /* a link in the notes goes to the thing it describes and lands like a Find a setting result: the setting's page opens,
-   its row flashes and its control has the focus. The actions: Find a setting itself, the replay buffer menu, and that
-   menu with Restart Backtrack in it (focused). */
+   its row flashes and its control has the focus. The one action: 'find', Find a setting itself. */
 function wnGo(g){
   const inSet=cur().startsWith('settings');
   if(g==='find'){if(!inSet)go('settings');setTimeout(()=>{findEl.focus();findEl.select();},inSet?0:60);return;}
-  if(g==='buffer-menu'||g==='restart'){setTimeout(()=>openRecMenu($('#bufferPill'),{restart:g==='restart'}),0);return;}
   const id=g.replace(/^#settings-?/,''),d=DEEP[id],el=/^#settings-/.test(g)&&d&&d[1]&&document.getElementById(d[1]);
   if(el){if(!inSet)go('settings-'+id);setTimeout(()=>jumpTo(el),inSet?0:60);return;}
   go(g.replace(/^#/,''));if(g==='#settings')setTimeout(()=>{const t=$('.sn.on');if(t)t.focus();},60);   // Settings: the keyboard on its open topic

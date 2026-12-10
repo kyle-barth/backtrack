@@ -261,12 +261,12 @@ fn release_note_links_go_somewhere() {
     let between = |a: &str, b: &str| app.split(a).nth(1).and_then(|s| s.split(b).next()).unwrap_or_else(|| panic!("{a} not in app.js")).to_string();
     let deep = format!(",{}", between("const DEEP={", "};"));
     let pages = between("const SPAGES=[", "];");
-    assert!(app.contains("g==='find'") && app.contains("g==='buffer-menu'||g==='restart'"), "wnGo's actions changed");
+    assert!(app.contains("g==='find'"), "wnGo's actions changed");
     let links = notes_values("go");
     assert!(!links.is_empty());
     for g in links {
         let ok = match g.as_str() {
-            "find" | "buffer-menu" | "restart" | "#settings" | "#library" => true,
+            "find" | "#settings" | "#library" => true,
             _ => g.strip_prefix("#settings-").is_some_and(|k| deep.contains(&format!(",{k}:[")) || pages.contains(&format!("'{k}'"))),
         };
         assert!(ok, "whatsnew.js links to '{g}', which the page can't open");

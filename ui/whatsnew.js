@@ -8,8 +8,7 @@
               text:  the change itself, one short sentence-case line
               more:  optional second line, said plainly
               keys:  optional key chips, e.g. ['Ctrl', 'K']
-              go:    optional link into the app: a route ('#settings', '#settings-encoder') or an action: 'find' (Find a setting),
-                     'buffer-menu' (the replay buffer menu) or 'restart' (that menu, on Restart Backtrack)
+              go:    optional link into the app: a route ('#settings', '#settings-encoder') or the action 'find' (Find a setting)
               goLabel: optional button text for the link (default 'Show me')
               highlight: true when it's worth telling people about by itself. A release with no highlight is a quiet
                      one: the version number changes and its notes are there to read, but nothing asks for attention,
@@ -53,11 +52,11 @@ window.BT_NOTES = [
     { kind: 'improved', text: 'A new layout for Settings', more: 'Six short pages with a sidebar, instead of one long scroll.', go: '#settings', goLabel: 'Open Settings', highlight: true },
     { kind: 'new', text: 'Problems show in the Settings sidebar', more: 'A recorder error, a hotkey clash, missing FFmpeg or a missing folder gets a badge.', go: '#settings', goLabel: 'Open Settings' },
     { kind: 'improved', text: 'Pick the encoder from one dropdown', go: '#settings-encoder' },
-    { kind: 'improved', text: 'The replay buffer menu works with the keyboard', go: 'buffer-menu' },
+    { kind: 'improved', text: 'The replay buffer menu works with the keyboard' },
   ] },
   { version: '0.4.5', date: '2026-11-24', title: 'Recovers from driver crashes', items: [
     { kind: 'improved', text: 'Recovers from graphics driver crashes', more: 'If your driver crashes or resets, the replay buffer restarts by itself and a pop-up tells you.', highlight: true },
-    { kind: 'new', text: 'Restart Backtrack', more: 'From the tray menu, or from the replay buffer menu when something goes wrong.', go: 'restart' },
+    { kind: 'new', text: 'Restart Backtrack', more: 'From the tray menu, or from the replay buffer menu when something goes wrong.' },
   ] },
   { version: '0.4.4', date: '2026-11-22', title: 'Version in the title bar', items: [
     { kind: 'new', text: 'The version number shows in the title bar' },
