@@ -25,8 +25,8 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `API.md` | The contract between the UI and Rust: commands, events and types |
 | `src-tauri/src/main.rs` | Tauri setup, commands, folder watcher, thumbnail worker |
 | `src-tauri/src/library.rs` | Folder scan, cached ffprobe, GG metadata, favourites / edits / export history |
-| `src-tauri/src/export.rs` | Discord size maths, two-pass x264, audio mixing, progress, cancel, lossless trim |
-| `src-tauri/src/media.rs` | Waveforms, per-track preview audio, keyframe index, generated thumbnails |
+| `src-tauri/src/export.rs` | Discord size maths, exact copies (cut on a keyframe, marked to open on the In point), two-pass x264, audio mixing, progress, cancel, lossless trim |
+| `src-tauri/src/media.rs` | Waveforms, per-track preview audio, keyframe index (with sizes), generated thumbnails |
 | `src-tauri/src/sys.rs` | Copying a file to the clipboard, Explorer, Discord, Recycle Bin |
 | `src-tauri/src/recorder.rs` | Replay buffer: the FFmpeg capture/encode pipeline, the in-RAM ring of keyframe chunks, saving clips |
 | `src-tauri/src/audio.rs` | WASAPI capture for Game / Voice chat / Mic, streamed to FFmpeg over named pipes |

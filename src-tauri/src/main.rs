@@ -271,7 +271,7 @@ async fn get_waveform(state: St<'_>, clip_id: String, track: usize, points: usiz
 }
 
 #[tauri::command]
-async fn get_keyframes(state: St<'_>, clip_id: String) -> Result<Vec<f64>, String> {
+async fn get_keyframes(state: St<'_>, clip_id: String) -> Result<media::Keyframes, String> {
     let st = state.inner().clone();
     blocking(move || {
         let tools = st.tools().ok_or(FFMPEG_MISSING)?;

@@ -165,12 +165,25 @@ function resample(src, points){
 const LADDER = [{k:6000,res:1080,fps:60},{k:3500,res:1080,fps:30},{k:2000,res:720,fps:60},{k:1500,res:720,fps:30},{k:1000,res:480,fps:30},{k:0,res:480,fps:30}];
 const even = n => Math.max(2, Math.round(n/2)*2);
 const unit = (v, d) => isFinite(v) && v !== null ? Math.min(1, Math.max(0, +v)) : d;
-function planExport(req, clip){
+/* GG-style clips: a keyframe every 2.083 s (125 frames at 60 fps), and the bytes of video from each to the next. Even by
+   default; `uneven` clips sit still for the first half (0.3× the average bitrate), then it's all action (1.7×). */
+function keyframesOf(clip, uneven){
+  const times = [], bytes = [], gop = 125/60;
+  for (let t = 0; t < clip.duration; t += gop){
+    const len = Math.min(gop, clip.duration - t), k = uneven ? (t < clip.duration/2 ? .3 : 1.7) : 1;
+    times.push(+t.toFixed(6)); bytes.push(Math.round(clip.videoKbps*125*len*k));
+  }
+  return {times, bytes};
+}
+function planExport(req, clip, uneven){
   const dur = req.end - req.start, vert = req.canvas === '9:16', limit = req.limitMb;
   const wide = req.canvas === '16:9' && clip.width/clip.height > 16/9 + .03;   // a 16:9 crop of an ultrawide clip
-  const copyMB = (clip.videoKbps + 192)*dur/8000;
+  // the bytes of that part, from the keyframe a copy has to begin on (export.rs copy_bytes)
+  const {times, bytes} = keyframesOf(clip, uneven), first = Math.max(0, times.filter(t => t <= req.start + .008).length - 1), secs = req.end - times[first];
+  const video = bytes.reduce((s, b, i) => i < first || times[i] >= req.end ? s : s + b*Math.min(1, (req.end - times[i])/((times[i + 1] || clip.duration) - times[i])), 0);
+  const copyMB = (video + 192*125*secs)/1e6;
   if (req.preset === 'orig' || (limit && copyMB <= limit*.95 && !vert && !wide)){
-    return {mode:'copy', dur, width:clip.width, height:clip.height, fps:Math.round(clip.fps), vk:clip.videoKbps, ak:192, mb:copyMB*.995, secs:Math.max(1, dur/40)};
+    return {mode:'copy', dur, width:clip.width, height:clip.height, fps:Math.round(clip.fps), vk:Math.round(video/125/secs), ak:192, mb:copyMB, secs:Math.max(1, dur/40)};
   }
   const target = limit*.95; let ak = 128, vk = target*8000/dur - ak; if (vk < 1500){ ak = 96; vk = target*8000/dur - ak; }
   vk = Math.min(vk, 20000);
@@ -469,12 +482,7 @@ function create(){
         trimThumbT.set(c.id, setTimeout(() => { c.thumb = at > 0.01 ? `${base}#in-${Math.round(at*1000)}` : base; emit('library-changed', null); }, 700));
       }
     },
-    get_keyframes({clipId}){
-      // GG-style clips: a keyframe every 2.083 s (125 frames at 60 fps)
-      const c = need(clipId), out = [];
-      for (let t = 0; t < c.duration; t += 125 / 60) out.push(+t.toFixed(6));
-      return delay(60, out);
-    },
+    get_keyframes: ({clipId}) => delay(60, keyframesOf(need(clipId), flags.has('uneven'))),
     get_waveform({clipId, track, points}){
       if (!settings.ffmpegPath) return Promise.reject("FFmpeg wasn't found. Install it (winget install Gyan.FFmpeg.Essentials) and restart Backtrack.");
       const c = need(clipId), t = c.audioTracks.find(x => x.index === track);
@@ -494,7 +502,7 @@ function create(){
       if (!settings.ffmpegPath) return Promise.reject("FFmpeg wasn't found. Install it (winget install Gyan.FFmpeg.Essentials) and restart Backtrack.");
       const c = need(req.clipId);
       if (!(req.end > req.start)) return Promise.reject('The selection is empty.');
-      const plan = planExport(req, c);
+      const plan = planExport(req, c, flags.has('uneven'));
       // a faster clock than real x264 (≈ 0.45 s per selected second), so screenshots and tests finish quickly
       const T = plan.mode === 'copy' ? 1300 : Math.min(3200, Math.max(2000, 1600 + plan.dur*50));
       const fail = flags.has('exportfail') && !failedOnce;

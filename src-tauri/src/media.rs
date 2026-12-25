@@ -71,11 +71,47 @@ fn decode_peaks(tools: &Tools, path: &str, track: usize) -> Result<Vec<f32>, Str
         .collect())
 }
 
-/// Times (seconds) of the video keyframes, read from the packet index (nothing is decoded: ≈0.2 s for a
-/// 200 MB clip). The editor seeks to the nearest one while a timeline drag moves fast: a keyframe decodes
-/// in ≈10 ms, while an exact frame can need up to a whole GOP (2 s in GG's clips) decoded first.
-pub fn keyframes(tools: &Tools, clip: &Clip) -> Result<Arc<Vec<f64>>, String> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u64), Arc<Vec<f64>>>>> = OnceLock::new();
+/// A clip's video keyframes, and the bytes of video from each one up to the next (the last: to the end). The bitrate
+/// follows the action, so a clip's average says little about a part of it: a quiet first half and a fight can be 3
+/// and 20 Mbps in one clip.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyframes {
+    pub times: Vec<f64>,
+    pub bytes: Vec<u64>,
+}
+
+impl Keyframes {
+    /// Which keyframe a copy starting at `start` begins on: the last one at or before it (`slack` forgives rounding).
+    fn at_or_before(&self, start: f64, slack: f64) -> usize {
+        self.times.partition_point(|t| *t <= start + slack).saturating_sub(1)
+    }
+
+    /// When a copy starting at `start` really begins: on the last keyframe at or before it.
+    pub fn copy_start(&self, start: f64, slack: f64) -> Option<f64> {
+        self.times.get(self.at_or_before(start, slack)).copied()
+    }
+
+    /// Bytes of video in a copy of `start`..`end`, counted from the keyframe it begins on. The part after the last
+    /// keyframe before `end` is taken as even. The UI's copyOf is the same sum.
+    pub fn copy_bytes(&self, start: f64, end: f64, slack: f64, clip_duration: f64) -> f64 {
+        (self.at_or_before(start, slack)..self.times.len())
+            .take_while(|&i| self.times[i] < end)
+            .map(|i| {
+                let from = self.times[i];
+                let to = self.times.get(i + 1).copied().unwrap_or(clip_duration.max(end));
+                self.bytes[i] as f64 * ((end - from) / (to - from).max(1e-6)).clamp(0.0, 1.0)
+            })
+            .sum()
+    }
+}
+
+/// The video's keyframes and sizes, read from the packet index (nothing is decoded: ≈0.2 s for a 200 MB clip), and
+/// kept. The editor seeks to the nearest one while a timeline drag moves fast: a keyframe decodes in ≈10 ms, while an
+/// exact frame can need up to a whole GOP (2 s in GG's clips) decoded first. Exports use them to tell how big an exact
+/// copy will be, and where it can start.
+pub fn keyframes(tools: &Tools, clip: &Clip) -> Result<Arc<Keyframes>, String> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u64), Arc<Keyframes>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let key = (clip.id.clone(), clip.size_bytes);
     if let Some(k) = cache.lock().unwrap().get(&key) {
@@ -83,7 +119,7 @@ pub fn keyframes(tools: &Tools, clip: &Clip) -> Result<Arc<Vec<f64>>, String> {
     }
     let out = tools
         .ffprobe_cmd()
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,size,flags", "-of", "csv=p=0"])
         .arg(&clip.path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -101,18 +137,26 @@ pub fn keyframes(tools: &Tools, clip: &Clip) -> Result<Arc<Vec<f64>>, String> {
     Ok(keys)
 }
 
-/// ffprobe `pts_time,flags` lines ("2.083333,K__") → sorted keyframe times.
-fn parse_keyframes(csv: &str) -> Vec<f64> {
-    let mut keys: Vec<f64> = csv
-        .lines()
-        .filter_map(|l| {
-            let (t, flags) = l.trim().split_once(',')?;
-            if flags.contains('K') { t.parse::<f64>().ok().filter(|t| t.is_finite()) } else { None }
-        })
-        .collect();
-    keys.sort_by(|a, b| a.total_cmp(b));
-    keys.dedup();
-    keys
+/// ffprobe `pts_time,size,flags` lines ("2.083333,126874,K__"), in file order → the keyframes in time order.
+fn parse_keyframes(csv: &str) -> Keyframes {
+    let mut keys: Vec<(f64, u64)> = Vec::new();
+    for l in csv.lines() {
+        let mut it = l.trim().splitn(3, ',');
+        let (Some(t), Some(size), Some(flags)) = (it.next(), it.next(), it.next()) else { continue };
+        let size = size.parse::<u64>().unwrap_or(0);
+        match t.parse::<f64>().ok().filter(|t| t.is_finite() && flags.contains('K')) {
+            Some(t) => keys.push((t, size)),
+            None => {
+                if let Some(last) = keys.last_mut() {
+                    last.1 += size;
+                }
+            }
+        }
+    }
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keys.dedup_by(|b, a| a.0 == b.0 && { a.1 += b.1; true });
+    let (times, bytes) = keys.into_iter().unzip();
+    Keyframes { times, bytes }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -205,8 +249,22 @@ mod tests {
 
     #[test]
     fn keyframes_from_ffprobe_csv() {
-        let csv = "0.000000,K__\r\n0.016667,___\n2.083333,K__\n2.100000,___\n\n4.166667,K_\nN/A,K__\n";
-        assert_eq!(parse_keyframes(csv), vec![0.0, 2.083333, 4.166667]);
+        let csv = "0.000000,900,K__\r\n0.016667,50,___\n2.083333,800,K__\n2.100000,40,___\n\n4.166667,700,K_\nN/A,30,K__\n";
+        assert_eq!(parse_keyframes(csv), Keyframes { times: vec![0.0, 2.083333, 4.166667], bytes: vec![950, 840, 730] });
+    }
+
+    /// A copy takes the video from the keyframe at or before its start, and an even share of the last stretch.
+    #[test]
+    fn a_copys_bytes_are_those_of_its_part() {
+        let k = Keyframes { times: vec![0.0, 1.0, 2.0, 3.0], bytes: vec![100, 200, 4000, 1000] };
+        let slack = 0.5 / 60.0;
+        assert_eq!(k.copy_bytes(0.0, 4.0, slack, 4.0), 5300.0);
+        assert_eq!(k.copy_bytes(1.7, 2.5, slack, 4.0), 200.0 + 2000.0, "all of the second it starts in, half the one it ends in");
+        assert_eq!(k.copy_bytes(2.0, 3.0, slack, 4.0), 4000.0);
+        assert_eq!(k.copy_start(1.9996, slack), Some(2.0), "rounded to just before a keyframe is on it");
+        assert_eq!(k.copy_start(1.98, slack), Some(1.0));
+        assert_eq!(k.copy_bytes(3.5, 4.0, slack, 4.0), 1000.0);
+        assert_eq!(Keyframes::default().copy_start(1.0, slack), None);
     }
 
     /// A thumbnail decodes, scales and encodes on one thread each (by default ffmpeg starts threads for every CPU, 39

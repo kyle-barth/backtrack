@@ -299,11 +299,20 @@ function quickPlan(c){
   if(e&&e.outT-e.inT>=1&&e.outT-e.inT<c.duration-.05){a=clamp(e.inT,0,c.duration);b=clamp(e.outT,a,c.duration);}
   return planTrim(S.settings.quickLen,{a,b,t:null,markers:(e&&e.markers)||[]});
 }
+function heroSendHTML(c){
+  const qp=quickPlan(c),qe=estimate(S.settings.defaultPreset,{clip:c,start:qp.inT,dur:qp.len,canvas:canvasOf(c)});
+  return `<b>Quick send · ${fmtSecs(qp.len)}</b><small>${fmtLen(qp.inT)}–${fmtLen(qp.outT)} · ${fmtMB(qe.size)} · ${tierLbl(qe.res,qe.fps)}</small>`;
+}
+// Quick send's size and quality, once the newest clip's real sizes are read (only while someone's looking)
+function heroSize(){
+  const c=S.clips[0];if(!c||document.hidden||!S.settings||!S.settings.ffmpegPath||keyIdx.has(keyId(c)))return;
+  loadKeys(c).then(()=>{const el=$('#heroSend'),n=S.clips[0];if(el&&n&&keyId(n)===keyId(c))el.innerHTML=heroSendHTML(n);},
+    err=>BT.log('warn',`get_keyframes(${c.id}) failed: ${errMsg(err)}`));
+}
 function heroHTML(){
   const c=S.clips[0];if(!c)return '';
   const fresh=isNewClip(c),d=new Date(c.recordedAt),n=c.audioTracks.length;
-  const qp=quickPlan(c),qe=estimate(S.settings.defaultPreset,{clip:c,dur:qp.len,canvas:canvasOf(c)});
-  const range=`${fmtLen(qp.inT)}–${fmtLen(qp.outT)}`;
+  const qp=quickPlan(c),range=`${fmtLen(qp.inT)}–${fmtLen(qp.outT)}`;
   const sess=S.clips.slice(1,3);
   return `<section class="hero">
     <div class="hero-thumb${sel.ids.has(c.id)?' is-sel':''}" data-clip="${esc(c.id)}">${thumbHTML(c.thumb,{eager:true,clip:c})}${fresh?'<span class="badge-new">New</span>':''}${durHTML(c)}<div class="thumb-hover"><span class="play-c">${ic('play')}</span></div>${selCk(c)}</div>
@@ -311,7 +320,7 @@ function heroHTML(){
       <div class="eyebrow" id="heroEyebrow" data-ts="${c.recordedAt}" data-fresh="${fresh?1:0}"><span class="dot"></span>${fresh?'Just saved':'Newest clip'} · ${ago(c.recordedAt)}</div>
       <h2>${esc(c.game)} — ${whenLabel(d)}</h2>
       <div class="hero-meta"><span>${trimOf(c)?`${ic('scissors','xs')}${fmtLen(trimOf(c).len)} trimmed <em class="of">of ${fmtLen(c.duration)}</em>`:`${ic('clock','xs')}${fmtLen(c.duration)}`}</span><span>${ic('video','xs')}${qualLbl(c)}</span><span>${ic('drive','xs')}${fmtMB(MBof(c.sizeBytes))}</span><span>${ic('wave','xs')}${n} audio track${n===1?'':'s'}</span></div>
-      <div class="hero-actions"><button class="btn primary lg" data-open="${esc(c.id)}">${ic('scissors')}Trim &amp; export</button><button class="btn lg two" data-send="${esc(c.id)}" data-tip="Exports ${range} (${planWhy(qp)}) for Discord right away" data-tip-pos="b">${ic('bolt')}<span class="tl"><b>Quick send · ${fmtSecs(qp.len)}</b><small>${range} · ${fmtMB(qe.size)} · ${tierLbl(qe.res,qe.fps)}</small></span></button><button class="btn lg sq" data-folder="${esc(c.id)}" data-tip="Show in folder" data-tip-pos="b" aria-label="Show in folder">${ic('folder')}</button></div>
+      <div class="hero-actions"><button class="btn primary lg" data-open="${esc(c.id)}">${ic('scissors')}Trim &amp; export</button><button class="btn lg two" data-send="${esc(c.id)}" data-tip="Exports ${range} (${planWhy(qp)}) for Discord right away" data-tip-pos="b">${ic('bolt')}<span class="tl" id="heroSend">${heroSendHTML(c)}</span></button><button class="btn lg sq" data-folder="${esc(c.id)}" data-tip="Show in folder" data-tip-pos="b" aria-label="Show in folder">${ic('folder')}</button></div>
     </div>
     <div class="hero-session">${sess.length?`<div class="cap" style="color:var(--text-3)">Recent</div>`+sess.map(s=>{
       const sub=[s.gameId!==c.gameId?esc(s.game):'',fmtMB(MBof(s.sizeBytes)),isShared(s)?'shared':''].filter(Boolean).join(' · ');
@@ -423,7 +432,7 @@ function renderLibrary(keepScroll){
   } else {
     const total=S.clips.reduce((s,c)=>s+c.sizeBytes,0);
     tEl.innerHTML=`<div><h1>All clips</h1><div class="sub">${S.clips.length} clip${S.clips.length===1?'':'s'} · ${fmtTotal(total)} · ${S.games.length} game${S.games.length===1?'':'s'}</div></div>`;
-    sc.innerHTML=banner+heroHTML();
+    sc.innerHTML=banner+heroHTML();heroSize();
     if(lib.group==='game'){
       const order=[...S.games].sort((a,b)=>sorter([...a.clips].sort(sorter)[0],[...b.clips].sort(sorter)[0]));
       sc.insertAdjacentHTML('beforeend',order.map(g=>{const list=[...g.clips].sort(sorter).slice(0,3);grpMap.set('g:'+g.id,g.clips.map(c=>c.id));
@@ -1136,11 +1145,9 @@ function unloadMedia(){vOK=false;vFailed=false;resetSeeks();vid.pause();vid.remo
 function loadMedia(c,gen){
   unloadMedia();$('#pvNote').hidden=true;
   const src=BT.src(c.path);
-  if(src){
-    vid.src=src;vid.playbackRate=ed.speed;vid.load();
-    BT.getKeyframes(c.id).then(k=>{if(gen===ed.gen&&Array.isArray(k))vsk.keys=k;},
-      err=>BT.log('warn',`get_keyframes(${c.id}) failed, scrubbing seeks exact frames only: ${errMsg(err)}`));
-  }
+  if(src){vid.src=src;vid.playbackRate=ed.speed;vid.load();}
+  loadKeys(c).then(k=>{if(gen!==ed.gen)return;if(src)vsk.keys=k.times;updateEstimates();},
+    err=>BT.log('warn',`get_keyframes(${c.id}) failed: scrubbing seeks exact frames only, and sizes are guessed from the average bitrate: ${errMsg(err)}`));
   BT.prepareAudio(c.id).then(list=>{
     if(gen!==ed.gen)return;
     ed.audio=list.map(a=>{const s=BT.src(a.path);if(!s)return null;const el=new Audio();el.preload='auto';el.src=s;el.playbackRate=ed.speed;return {index:a.index,el};}).filter(Boolean);
@@ -1495,17 +1502,38 @@ const PRESETS=[
   {id:'custom',name:'Custom size',sub:'Set your own limit',limit:()=>ed.customMB,limitLbl:()=>fmtNum(ed.customMB)+' MB'},
 ];
 const P=id=>PRESETS.find(p=>p.id===id)||PRESETS[0];
-// o lets callers estimate another clip / length / limit (the library's Quick send, a running export)
+/* A clip's keyframes and the bytes of video from each to the next (get_keyframes), kept per clip. The bitrate follows
+   the action, so its average can be far off for a part of the clip: one that sits still, then fights, is 3 Mbps, then 20. */
+const keyIdx=new Map(),keyId=c=>c.id+':'+c.sizeBytes;
+function loadKeys(c){
+  const id=keyId(c);if(keyIdx.has(id))return Promise.resolve(keyIdx.get(id));
+  return BT.getKeyframes(c.id).then(k=>{
+    if(keyIdx.size>200)keyIdx.clear();
+    keyIdx.set(id,Object.assign(k,{total:k.bytes.reduce((s,b)=>s+b,0)}));return k;
+  });
+}
+/* What an exact copy of a..b takes: it has to begin on the keyframe at or before a (export.rs copy_bytes is the same sum).
+   Until the keyframes are read, the clip's average has to do. */
+function copyOf(c,a,b){
+  const k=keyIdx.get(keyId(c)),MB=(video,secs)=>(video+COPY_AK*125*secs)/1e6;
+  if(!k||!k.times.length)return {mb:MB(c.videoKbps*125*(b-a),b-a),vk:c.videoKbps,trimMB:MBof(c.sizeBytes)*(b-a)/c.duration};
+  const T=k.times,near=a+.5/Math.max(1,c.fps);let i=0,video=0;
+  while(i+1<T.length&&T[i+1]<=near)i++;
+  const secs=b-(T[i]<=near?T[i]:a);
+  for(;i<T.length&&T[i]<b;i++)video+=k.bytes[i]*clamp((b-T[i])/Math.max(1e-6,(i+1<T.length?T[i+1]:Math.max(c.duration,b))-T[i]),0,1);
+  return {mb:MB(video,secs),vk:video/125/secs,trimMB:MBof(video+Math.max(0,c.sizeBytes-k.total)*secs/c.duration)};   // a trimmed copy keeps every audio track
+}
+// o lets callers estimate another clip / part / limit (the library's Quick send, a running export); encode: never a copy
 function estimate(pid=ed.preset,o={}){
-  const c=o.clip||ed.clip,dur=Math.max(.1,o.dur!=null?o.dur:ed.outT-ed.inT),cv=o.canvas!=null?o.canvas:ed.canvas,vert=cv==='9:16',wide=cv==='16:9'&&isWide(c);
+  const c=o.clip||ed.clip,from=o.start!=null?o.start:ed.inT,dur=Math.max(.1,o.dur!=null?o.dur:ed.outT-ed.inT),cv=o.canvas!=null?o.canvas:ed.canvas,vert=cv==='9:16',wide=cv==='16:9'&&isWide(c);
   const limit=o.limit!==undefined?o.limit:P(pid).limit();
   // a crop is never exported taller than the part it keeps (export.rs plan)
   const cropH=o.crop?o.crop.h:o.clip?cropOf(o.clip).h:ed.cropH;
   const srcK=c.sizeBytes*8/1000/c.duration,srcRes=vert||wide?even(c.height*clamp(cropH,MIN_CROP_H,1)):c.height,srcFps=fpsR(c);
-  const copyMB=(c.videoKbps+COPY_AK)*dur/8000,selMB=MBof(c.sizeBytes)*dur/c.duration;
-  const base={pid,dur,limit,srcK,vert,wide,srcRes,clip:c,selMB};
-  if(pid==='orig'||(limit&&copyMB<=limit*.95&&!vert&&!wide)){
-    return Object.assign(base,{mode:'copy',size:copyMB,res:c.height,fps:srcFps,vk:c.videoKbps,ak:COPY_AK,q:'Original',lv:5,fits:limit?copyMB<=limit:copyMB<=DISCORD_FREE_MB,encSec:Math.max(1,dur/40)});
+  const cp=copyOf(c,from,from+dur),copyMB=cp.mb;
+  const base={pid,dur,limit,srcK,vert,wide,srcRes,clip:c,selMB:cp.trimMB};
+  if(pid==='orig'||(limit&&copyMB<=limit*.95&&!vert&&!wide&&!o.encode)){
+    return Object.assign(base,{mode:'copy',size:copyMB,res:c.height,fps:srcFps,vk:cp.vk,ak:COPY_AK,q:'Original',lv:5,fits:limit?copyMB<=limit:copyMB<=DISCORD_FREE_MB,encSec:Math.max(1,dur/40)});
   }
   const target=limit*.95;let total=target*8000/dur,ak=128,vk=total-ak;if(vk<1500){ak=96;vk=total-ak;}
   let capped=false;if(vk>20000){vk=20000;capped=true;}
@@ -1684,7 +1712,7 @@ function buildRequest(range){
     tracks:ed.tracks.map(t=>({index:t.index,volume:Math.round(t.vol)/100,muted:!!t.muted})),
     fileName:($('#fname').value||'').trim()||defaultName(),copyToClipboard:!!$('#autoCopy').checked};
 }
-const reqEstimate=req=>{const c=S.byId[req.clipId]||ed.clip;return estimate(req.preset,{clip:c,dur:req.end-req.start,canvas:req.canvas,crop:{h:req.cropH},limit:req.limitMb});};
+const reqEstimate=(req,encode)=>{const c=S.byId[req.clipId]||ed.clip;return estimate(req.preset,{encode,clip:c,start:req.start,dur:req.end-req.start,canvas:req.canvas,crop:{h:req.cropH},limit:req.limitMb});};
 /* export right away with the current size (split button, E, rail, library Quick send) */
 function exportNow(range){
   if(!ed.clip)return;
@@ -1718,6 +1746,8 @@ function stageLabel(stage){
 BT.on('export-progress',p=>{
   if(!exp.running||!p)return;
   const pct=clamp(Math.round(+p.percent||0),0,100);
+  // expected a copy, but it's encoding: the sizes weren't read yet when it started, or the copy came out too big
+  if((p.stage==='analyse'||p.stage==='encode')&&exp.est.mode==='copy')exp.est=reqEstimate(exp.req,true);
   $('#pFill').style.width=pct+'%';$('#pScan').style.width=pct+'%';$('#pPct').textContent=pct+'%';
   $('#pStage').textContent=stageLabel(p.stage);
   $('#pEta').textContent=p.stage==='finish'?'Finishing…':p.etaSec==null?'Estimating time…':`about ${Math.max(1,Math.round(p.etaSec))} s left`;
@@ -2522,7 +2552,7 @@ let libDirty=false;
 BT.on('library-changed',()=>{if(document.hidden){libDirty=true;return;}clearTimeout(refetchT);refetchT=setTimeout(refetch,200);});
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden)return;
-  renderRecorder();
+  renderRecorder();heroSize();
   if(libDirty){libDirty=false;refetch();}
 });
 /* ================================================================== WHAT'S NEW

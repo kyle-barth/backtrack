@@ -15,6 +15,11 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.5', date: '2026-12-25', title: 'Exports that fit', items: [
+    { kind: 'fixed', text: 'Discord exports no longer come out over the size limit', more: 'A clip that starts quiet and then gets busy could come out too big to send, even when Backtrack said it fits. It now measures the part you picked, and makes the file smaller if it has to.', highlight: true },
+    { kind: 'fixed', text: 'Exports without a re-encode start where you trimmed', more: 'They could start up to two seconds early, with no sound until your In point. Trimmed copies start in the right place too.', highlight: true },
+    { kind: 'improved', text: 'Quiet parts of a clip keep their original quality more often', more: 'If the part you picked already fits, it’s copied exactly instead of being re-encoded.' },
+  ] },
   { version: '0.5.4', date: '2026-12-10', title: 'Lighter on memory', items: [
     { kind: 'fixed', text: 'Recording no longer fills your memory after a still screen', more: 'After a few idle minutes (a menu, a loading screen, a break), the recorder could take many gigabytes of RAM once the picture moved again. Now its memory stays flat. Just in case, it’s also capped at 3 GB, where the replay buffer restarts.', highlight: true },
     { kind: 'improved', text: 'The replay buffer takes about half the memory', more: 'A 60-second buffer at 15 Mbps now uses about 120 MB instead of 250 MB.' },

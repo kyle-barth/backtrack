@@ -4,9 +4,13 @@
 //! rest, and the resolution/fps tier comes from the ladder. Encoding is two-pass libx264, which lands very
 //! close to the requested size. Every non-muted audio track is mixed into one AAC track, because Discord
 //! only plays the first audio track of a file.
+//!
+//! A selection that already fits is copied instead, video untouched. Whether it fits is counted from the bytes that
+//! part of the file really holds (`copy_bytes`), not the clip's average bitrate, and checked again once it's written.
 
 use crate::ffmpeg::Tools;
 use crate::library::Clip;
+use crate::media::{self, Keyframes};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
@@ -181,25 +185,91 @@ pub fn wider_than_16_9(w: u32, h: u32) -> bool {
     h > 0 && w as f64 / h as f64 > 16.0 / 9.0 + 0.03
 }
 
-/// `crop_h`: how much of the clip's height a crop keeps (Crop::h); the export is never taller than that.
-pub fn plan(clip: &Clip, dur: f64, preset: &str, limit_mb: Option<f64>, frame: Frame, crop_h: f64) -> Plan {
+/// The mixed audio track of a copy.
+const COPY_AUDIO_KBPS: f64 = 192.0;
+
+/// Where an exact copy is cut. Copied video can only begin on a keyframe, up to a second or two before the In point.
+/// Those lead-in frames have to be in the file, so the copy takes the sound from the same moment and marks both as
+/// "starts `lead` seconds in" (an MP4 edit list). Players then open on the In point (ffmpeg and Chromium, so Discord
+/// on a PC, do); one that ignores the mark shows the lead-in too, with its sound. Before 0.5.5 the copy opened on the
+/// keyframe, silent until the In point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CopyCut {
+    /// Where ffmpeg starts reading.
+    ss: f64,
+    /// Seconds from there to the In point: 0 when that's (within half a frame) on a keyframe.
+    lead: f64,
+}
+
+/// Half a frame: times this close are the same frame (the UI rounds In and Out to the millisecond).
+fn half_frame(clip: &Clip) -> f64 {
+    0.5 / clip.fps.max(1.0)
+}
+
+impl CopyCut {
+    fn new(clip: &Clip, start: f64, keys: Option<&Keyframes>) -> CopyCut {
+        let slack = half_frame(clip);
+        match keys.and_then(|k| k.copy_start(start, slack)) {
+            Some(k) if k <= start + slack => {
+                let ss = k + 0.001; // a hair after it: rounded to just before, ffmpeg would go back a whole keyframe more
+                CopyCut { ss, lead: if start - ss > slack { start - ss } else { 0.0 } }
+            }
+            // Not known, or the video starts later than this (a recording's first picture can come after its sound).
+            _ => CopyCut { ss: start, lead: 0.0 },
+        }
+    }
+
+    /// ffmpeg's arguments before and after its codec ones.
+    fn input(&self, clip: &Clip, end: f64) -> Vec<String> {
+        vec!["-y".into(), "-ss".into(), format!("{:.6}", self.ss), "-i".into(), clip.path.clone(), "-t".into(), format!("{:.6}", (end - self.ss).max(0.1))]
+    }
+    fn output(&self, to: &Path) -> Vec<String> {
+        let mut a: Vec<String> = Vec::new();
+        if self.lead > 0.0 {
+            a.extend(["-output_ts_offset".into(), format!("-{:.6}", self.lead), "-avoid_negative_ts".into(), "disabled".into()]);
+        } else {
+            a.extend(["-avoid_negative_ts".into(), "make_zero".into()]);
+        }
+        a.extend(["-movflags".into(), "+faststart".into(), to.to_string_lossy().into_owned()]);
+        a
+    }
+}
+
+/// How big an exact copy of `start`..`end` comes out: the video it takes, lead-in included, plus the mixed audio.
+/// Without the keyframes (they couldn't be read), the clip's average bitrate is the best guess.
+fn copy_bytes(clip: &Clip, start: f64, end: f64, keys: Option<&Keyframes>) -> f64 {
+    let secs = end - CopyCut::new(clip, start, keys).ss;
+    let video = match keys {
+        Some(k) => k.copy_bytes(start, end, half_frame(clip), clip.duration),
+        None => clip.video_kbps * 125.0 * secs,
+    };
+    video + COPY_AUDIO_KBPS * 125.0 * secs
+}
+
+/// `copy_bytes`: how big an exact copy would be. `crop_h`: how much of the clip's height a crop keeps (Crop::h); the
+/// export is never taller than that.
+pub fn plan(clip: &Clip, dur: f64, copy_bytes: f64, preset: &str, limit_mb: Option<f64>, frame: Frame, crop_h: f64) -> Plan {
     let src_fps = clip.fps.round().max(1.0) as u32;
-    let src_h = if frame == Frame::Original { clip.height } else { even(clip.height as f64 * crop_h.clamp(MIN_CROP_H, 1.0)) };
-    let sel_mb = clip.size_bytes as f64 / 1e6 / clip.duration.max(0.1) * dur;
     let limit = if preset == "orig" { None } else { limit_mb.filter(|l| *l > 0.0).or(Some(DISCORD_FREE_MB)) };
-    if preset == "orig" || (limit.map_or(false, |l| sel_mb <= l * 0.95) && frame == Frame::Original) {
+    if preset == "orig" || (limit.map_or(false, |l| copy_bytes <= l * 0.95 * 1e6) && frame == Frame::Original) {
         return Plan {
             mode: Mode::Copy,
             width: clip.width,
             height: clip.height,
             fps: src_fps,
             video_kbps: clip.video_kbps,
-            audio_kbps: 192.0,
+            audio_kbps: COPY_AUDIO_KBPS,
             target_bytes: None,
             limit_bytes: limit.map(|l| l * 1e6),
         };
     }
-    let limit = limit.unwrap_or(DISCORD_FREE_MB);
+    encode_plan(clip, dur, limit.unwrap_or(DISCORD_FREE_MB), frame, crop_h)
+}
+
+/// The re-encode that fits `dur` seconds in `limit` MB.
+fn encode_plan(clip: &Clip, dur: f64, limit: f64, frame: Frame, crop_h: f64) -> Plan {
+    let src_fps = clip.fps.round().max(1.0) as u32;
+    let src_h = if frame == Frame::Original { clip.height } else { even(clip.height as f64 * crop_h.clamp(MIN_CROP_H, 1.0)) };
     let target_mb = limit * 0.95;
     let total = target_mb * 8000.0 / dur;
     let mut ak = 128.0;
@@ -370,6 +440,14 @@ pub struct ExportCtx<'a> {
     pub job: &'a Job,
 }
 
+/// The clip's keyframes, if they can be read (the editor has usually read them already).
+fn clip_keys(tools: &Tools, clip: &Clip) -> Option<std::sync::Arc<Keyframes>> {
+    media::keyframes(tools, clip)
+        .map_err(|e| util::log("warn", &format!("{e}; guessing the export's size from the clip's bitrate")))
+        .ok()
+        .filter(|k| !k.times.is_empty())
+}
+
 pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Progress)) -> Result<(ExportResult, Plan), String> {
     let clip = ctx.clip;
     let start = req.start.clamp(0.0, clip.duration);
@@ -380,7 +458,9 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
     }
     let frame = Frame::of(&req.canvas, clip);
     let crop = Crop::new(req.crop_x, req.crop_y, req.crop_h);
-    let plan = plan(clip, dur, &req.preset, req.limit_mb, frame, crop.h);
+    let keys = clip_keys(ctx.tools, clip);
+    let cut = CopyCut::new(clip, start, keys.as_deref());
+    let mut plan = plan(clip, dur, copy_bytes(clip, start, end, keys.as_deref()), &req.preset, req.limit_mb, frame, crop.h);
     std::fs::create_dir_all(&ctx.out_dir).map_err(|e| format!("Couldn't create the export folder: {e}"))?;
 
     let default_stem = format!("{}_discord", Path::new(&clip.file_name).file_stem().unwrap_or_default().to_string_lossy());
@@ -400,67 +480,71 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
 
     let s = |x: &str| x.to_string();
     let result = (|| -> Result<(), String> {
-        match plan.mode {
-            Mode::Copy => {
-                let mut args = vec![s("-y"), s("-ss"), ss.clone(), s("-i"), clip.path.clone(), s("-t"), t.clone()];
-                args.extend([s("-map"), s("0:v:0"), s("-c:v"), s("copy")]);
-                match &audio {
-                    Some(g) => args.extend([s("-filter_complex"), g.clone(), s("-map"), s("[aout]"), s("-c:a"), s("aac"), s("-b:a"), s("192k")]),
-                    None => args.push(s("-an")),
-                }
-                args.extend([s("-avoid_negative_ts"), s("make_zero"), s("-movflags"), s("+faststart")]);
-                args.push(part.to_string_lossy().into_owned());
-                report("copy", 0.0);
-                run_ffmpeg(ctx.tools, &args, dur, ctx.job, |f| report("copy", f * 97.0))
+        if plan.mode == Mode::Copy {
+            let mut args = cut.input(clip, end);
+            args.extend([s("-map"), s("0:v:0"), s("-c:v"), s("copy")]);
+            match &audio {
+                Some(g) => args.extend([s("-filter_complex"), g.clone(), s("-map"), s("[aout]"), s("-c:a"), s("aac"), s("-b:a"), s("192k")]),
+                None => args.push(s("-an")),
             }
-            Mode::Encode => {
-                let passlog = util::cache_sub("passlog").join(format!("job{}", util::now_ms()));
-                let passlog_s = passlog.to_string_lossy().into_owned();
-                let _logs = PassLogs(passlog_s.clone());
-                let vchain = video_chain(clip, &plan, frame, crop);
-                let x264 = |vk: f64| {
-                    vec![
-                        s("-c:v"), s("libx264"), s("-preset"), s("medium"), s("-profile:v"), s("high"),
-                        s("-b:v"), format!("{}k", vk.round()), s("-maxrate"), format!("{}k", (vk * 1.6).round()),
-                        s("-bufsize"), format!("{}k", (vk * 2.0).round()), s("-passlogfile"), passlog_s.clone(),
-                    ]
-                };
-                // Pass 1: video only, analysis.
-                let mut p1 = vec![s("-y"), s("-ss"), ss.clone(), s("-i"), clip.path.clone(), s("-t"), t.clone()];
-                p1.extend([s("-filter_complex"), vchain.clone(), s("-map"), s("[vout]"), s("-an")]);
-                p1.extend(x264(plan.video_kbps));
-                p1.extend([s("-pass"), s("1"), s("-f"), s("null"), s("NUL")]);
-                report("analyse", 0.0);
-                run_ffmpeg(ctx.tools, &p1, dur, ctx.job, |f| report("analyse", f * 30.0))?;
-
-                // Pass 2 (repeated once at a lower bitrate if it overshoots the limit).
-                let mut vk = plan.video_kbps;
-                for attempt in 0..2 {
-                    let graph = match &audio { Some(a) => format!("{vchain};{a}"), None => vchain.clone() };
-                    let mut p2 = vec![s("-y"), s("-ss"), ss.clone(), s("-i"), clip.path.clone(), s("-t"), t.clone()];
-                    p2.extend([s("-filter_complex"), graph, s("-map"), s("[vout]")]);
-                    if audio.is_some() {
-                        p2.extend([s("-map"), s("[aout]"), s("-c:a"), s("aac"), s("-b:a"), format!("{}k", plan.audio_kbps), s("-ar"), s("48000")]);
-                    } else {
-                        p2.push(s("-an"));
-                    }
-                    p2.extend(x264(vk));
-                    p2.extend([s("-pass"), s("2"), s("-movflags"), s("+faststart")]);
-                    p2.push(part.to_string_lossy().into_owned());
-                    let (lo, span) = if attempt == 0 { (30.0, 67.0) } else { (90.0, 8.0) };
-                    run_ffmpeg(ctx.tools, &p2, dur, ctx.job, |f| report("encode", lo + f * span))?;
-                    let size = std::fs::metadata(&part).map(|m| m.len() as f64).unwrap_or(0.0);
-                    match (plan.limit_bytes, plan.target_bytes) {
-                        (Some(limit), Some(target)) if size > limit && attempt == 0 => {
-                            util::log("warn", &format!("export overshot ({size} > {limit}); re-encoding"));
-                            vk = (vk * target / size * 0.97).max(100.0);
-                        }
-                        _ => break,
-                    }
+            args.extend(cut.output(&part));
+            report("copy", 0.0);
+            run_ffmpeg(ctx.tools, &args, end - cut.ss, ctx.job, |f| report("copy", f * 97.0))?;
+            let size = std::fs::metadata(&part).map(|m| m.len() as f64).unwrap_or(0.0);
+            match plan.limit_bytes {
+                // Never hand over a file that's too big to send: make it fit instead.
+                Some(limit) if size > limit => {
+                    util::log("warn", &format!("copy came out over the limit ({size} > {limit}); re-encoding"));
+                    plan = encode_plan(clip, dur, limit / 1e6, frame, crop.h);
                 }
-                Ok(())
+                _ => return Ok(()),
             }
         }
+        let passlog = util::cache_sub("passlog").join(format!("job{}", util::now_ms()));
+        let passlog_s = passlog.to_string_lossy().into_owned();
+        let _logs = PassLogs(passlog_s.clone());
+        let vchain = video_chain(clip, &plan, frame, crop);
+        let x264 = |vk: f64| {
+            vec![
+                s("-c:v"), s("libx264"), s("-preset"), s("medium"), s("-profile:v"), s("high"),
+                s("-b:v"), format!("{}k", vk.round()), s("-maxrate"), format!("{}k", (vk * 1.6).round()),
+                s("-bufsize"), format!("{}k", (vk * 2.0).round()), s("-passlogfile"), passlog_s.clone(),
+            ]
+        };
+        // Pass 1: video only, analysis.
+        let mut p1 = vec![s("-y"), s("-ss"), ss.clone(), s("-i"), clip.path.clone(), s("-t"), t.clone()];
+        p1.extend([s("-filter_complex"), vchain.clone(), s("-map"), s("[vout]"), s("-an")]);
+        p1.extend(x264(plan.video_kbps));
+        p1.extend([s("-pass"), s("1"), s("-f"), s("null"), s("NUL")]);
+        report("analyse", 0.0);
+        run_ffmpeg(ctx.tools, &p1, dur, ctx.job, |f| report("analyse", f * 30.0))?;
+
+        // Pass 2 (repeated once at a lower bitrate if it overshoots the limit).
+        let mut vk = plan.video_kbps;
+        for attempt in 0..2 {
+            let graph = match &audio { Some(a) => format!("{vchain};{a}"), None => vchain.clone() };
+            let mut p2 = vec![s("-y"), s("-ss"), ss.clone(), s("-i"), clip.path.clone(), s("-t"), t.clone()];
+            p2.extend([s("-filter_complex"), graph, s("-map"), s("[vout]")]);
+            if audio.is_some() {
+                p2.extend([s("-map"), s("[aout]"), s("-c:a"), s("aac"), s("-b:a"), format!("{}k", plan.audio_kbps), s("-ar"), s("48000")]);
+            } else {
+                p2.push(s("-an"));
+            }
+            p2.extend(x264(vk));
+            p2.extend([s("-pass"), s("2"), s("-movflags"), s("+faststart")]);
+            p2.push(part.to_string_lossy().into_owned());
+            let (lo, span) = if attempt == 0 { (30.0, 67.0) } else { (90.0, 8.0) };
+            run_ffmpeg(ctx.tools, &p2, dur, ctx.job, |f| report("encode", lo + f * span))?;
+            let size = std::fs::metadata(&part).map(|m| m.len() as f64).unwrap_or(0.0);
+            match (plan.limit_bytes, plan.target_bytes) {
+                (Some(limit), Some(target)) if size > limit && attempt == 0 => {
+                    util::log("warn", &format!("export overshot ({size} > {limit}); re-encoding"));
+                    vk = (vk * target / size * 0.97).max(100.0);
+                }
+                _ => break,
+            }
+        }
+        Ok(())
     })();
 
     if let Err(e) = result {
@@ -471,7 +555,9 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
     report("finish", 100.0);
 
     let size = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
-    let total_kbps = size as f64 * 8.0 / 1000.0 / dur;
+    // A copy holds its lead-in as well as the selection.
+    let secs = if plan.mode == Mode::Copy { end - cut.ss } else { dur };
+    let total_kbps = size as f64 * 8.0 / 1000.0 / secs;
     let audio_kbps = if audio.is_some() { plan.audio_kbps } else { 0.0 };
     let copied = req.copy_to_clipboard && crate::sys::copy_file(&final_path.to_string_lossy()).is_ok();
     Ok((
@@ -493,23 +579,19 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
     ))
 }
 
-/// Lossless trim: every stream copied as-is. The start snaps to the keyframe at or before `start`.
+/// Lossless trim: every stream copied as-is, from the keyframe at or before `start`, marked to open on `start` (CopyCut).
 pub fn save_trimmed_copy(tools: &Tools, clip: &Clip, start: f64, end: f64, out_dir: &Path, job: &Job) -> Result<PathBuf, String> {
     let start = start.clamp(0.0, clip.duration);
-    let dur = (end.clamp(start, clip.duration) - start).max(0.1);
+    let end = end.clamp(start, clip.duration);
+    let cut = CopyCut::new(clip, start, clip_keys(tools, clip).as_deref());
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let stem = format!("{}_trim", Path::new(&clip.file_name).file_stem().unwrap_or_default().to_string_lossy());
     let out = util::unique_path(out_dir, &util::sanitize_stem(&stem), "mp4");
     let part = out.with_extension("part.mp4");
-    let args: Vec<String> = [
-        "-y", "-ss", &format!("{start:.3}"), "-i", &clip.path, "-t", &format!("{dur:.3}"),
-        "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
-    ]
-    .iter()
-    .map(|x| x.to_string())
-    .chain(std::iter::once(part.to_string_lossy().into_owned()))
-    .collect();
-    if let Err(e) = run_ffmpeg(tools, &args, dur, job, |_| {}) {
+    let mut args = cut.input(clip, end);
+    args.extend(["-map", "0", "-c", "copy"].map(String::from));
+    args.extend(cut.output(&part));
+    if let Err(e) = run_ffmpeg(tools, &args, (end - cut.ss).max(0.1), job, |_| {}) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
@@ -532,22 +614,27 @@ mod tests {
         }
     }
 
+    /// The plan when all that's known is the clip's average bitrate.
+    fn plan_avg(c: &Clip, dur: f64, preset: &str, limit: Option<f64>, frame: Frame, crop_h: f64) -> Plan {
+        plan(c, dur, copy_bytes(c, 0.0, dur, None), preset, limit, frame, crop_h)
+    }
+
     #[test]
     fn ladder_matches_the_ui() {
         let c = rl_clip();
-        let p = plan(&c, 24.0, "custom", Some(10.0), Frame::Original, 1.0);
+        let p = plan_avg(&c, 24.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!(p.mode, Mode::Encode);
         assert_eq!((p.width, p.height, p.fps), (1280, 720, 60)); // 24 s → ≈3.0 Mbps → 720p60
-        let p = plan(&c, 58.0, "custom", Some(10.0), Frame::Original, 1.0);
+        let p = plan_avg(&c, 58.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!((p.width, p.height, p.fps), (854, 480, 30)); // 58 s → ≈1.2 Mbps → 480p30
         assert_eq!(p.audio_kbps, 96.0);
-        let p = plan(&c, 10.0, "custom", Some(10.0), Frame::Original, 1.0);
+        let p = plan_avg(&c, 10.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!((p.width, p.height, p.fps), (1920, 1080, 60));
-        let p = plan(&c, 24.0, "custom", Some(10.0), Frame::Vertical, 1.0);
+        let p = plan_avg(&c, 24.0, "custom", Some(10.0), Frame::Vertical, 1.0);
         assert_eq!((p.width, p.height), (720, 1280));
-        let p = plan(&c, 2.0, "custom", Some(10.0), Frame::Original, 1.0);
+        let p = plan_avg(&c, 2.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!(p.mode, Mode::Copy);
-        let p = plan(&c, 24.0, "orig", None, Frame::Original, 1.0);
+        let p = plan_avg(&c, 24.0, "orig", None, Frame::Original, 1.0);
         assert_eq!(p.mode, Mode::Copy);
     }
 
@@ -556,7 +643,7 @@ mod tests {
     #[test]
     fn discord_free_is_20_mb() {
         let c = rl_clip();
-        for p in [plan(&c, 24.0, "d20", Some(20.0), Frame::Original, 1.0), plan(&c, 24.0, "d20", None, Frame::Original, 1.0)] {
+        for p in [plan_avg(&c, 24.0, "d20", Some(20.0), Frame::Original, 1.0), plan_avg(&c, 24.0, "d20", None, Frame::Original, 1.0)] {
             assert_eq!(p.target_bytes, Some(20.0 * 0.95 * 1e6));
             assert_eq!(p.limit_bytes, Some(20e6));
             assert_eq!((p.width, p.height, p.fps), (1920, 1080, 60)); // 24 s → ≈6.2 Mbps → 1080p60
@@ -574,18 +661,18 @@ mod tests {
         assert_eq!(Frame::of("16:9", &rl_clip()), Frame::Original, "a 16:9 clip is 16:9 already");
         assert_eq!(Frame::of("16:9", &Clip { width: 2560, height: 1080, ..rl_clip() }), Frame::Wide);
 
-        let p = plan(&uw, 24.0, "custom", Some(10.0), Frame::Original, 1.0);
+        let p = plan_avg(&uw, 24.0, "custom", Some(10.0), Frame::Original, 1.0);
         assert_eq!((p.width, p.height), (1720, 720));
-        let p = plan(&uw, 24.0, "custom", Some(10.0), Frame::Wide, 1.0);
+        let p = plan_avg(&uw, 24.0, "custom", Some(10.0), Frame::Wide, 1.0);
         assert_eq!((p.width, p.height, p.mode), (1280, 720, Mode::Encode));
-        let p = plan(&uw, 2.0, "custom", Some(10.0), Frame::Wide, 1.0);
+        let p = plan_avg(&uw, 2.0, "custom", Some(10.0), Frame::Wide, 1.0);
         assert_eq!(p.mode, Mode::Encode, "small enough to copy, but a crop has to be encoded");
         let chain = video_chain(&uw, &p, Frame::Wide, Crop::new(0.25, 0.5, 1.0));
         assert!(
             chain.starts_with("[0:v:0]crop=w=trunc(ih*1.0000*16/9/2)*2:h=trunc(ih*1.0000/2)*2:x=(iw-ow)*0.2500:y=(ih-oh)*0.5000,scale="),
             "{chain}"
         );
-        let chain = video_chain(&uw, &plan(&uw, 24.0, "custom", Some(10.0), Frame::Original, 1.0), Frame::Original, Crop::new(0.25, 0.5, 1.0));
+        let chain = video_chain(&uw, &plan_avg(&uw, 24.0, "custom", Some(10.0), Frame::Original, 1.0), Frame::Original, Crop::new(0.25, 0.5, 1.0));
         assert!(!chain.contains("crop"), "{chain}");
     }
 
@@ -596,14 +683,118 @@ mod tests {
     fn a_smaller_crop_frames_a_game_in_a_window() {
         let uw = Clip { width: 3440, height: 1440, ..rl_clip() };
         // 1720 px wide at 16:9 is 967.5 px tall: 0.672 of 1440
-        let p = plan(&uw, 10.0, "custom", Some(10.0), Frame::Wide, 0.672);
+        let p = plan_avg(&uw, 10.0, "custom", Some(10.0), Frame::Wide, 0.672);
         assert_eq!((p.width, p.height), (1720, 968), "1080p tier, but only 968 px tall to keep");
-        let p = plan(&uw, 24.0, "custom", Some(10.0), Frame::Wide, 0.672);
+        let p = plan_avg(&uw, 24.0, "custom", Some(10.0), Frame::Wide, 0.672);
         assert_eq!((p.width, p.height), (1280, 720));
         let chain = video_chain(&uw, &p, Frame::Wide, Crop::new(0.0, 0.5, 0.672));
         assert!(chain.contains("crop=w=trunc(ih*0.6720*16/9/2)*2:h=trunc(ih*0.6720/2)*2:x=(iw-ow)*0.0000:y=(ih-oh)*0.5000"), "{chain}");
         assert_eq!(Crop::new(-1.0, 7.0, 0.05), Crop { x: 0.0, y: 1.0, h: MIN_CROP_H });
         assert_eq!(Crop::new(f64::NAN, 0.2, f64::NAN), Crop { x: 0.5, y: 0.2, h: 1.0 });
+    }
+
+    /// The clip that showed it: 61 s averaging 11.3 Mbps, quiet for 30 s and then 20 Mbps. 7.4 s of the action was
+    /// taken for 10.7 MB and copied, at 21.5 MB. The quiet half was taken for 43 MB and encoded for nothing.
+    #[test]
+    fn a_part_is_sized_by_its_own_bytes_not_the_clips_average() {
+        let c = Clip { duration: 61.0, size_bytes: 89_000_000, video_kbps: 11_300.0, ..rl_clip() };
+        let times: Vec<f64> = (0..61).map(|s| s as f64 + 0.309).collect();
+        let bytes: Vec<u64> = (0..61).map(|s| if s < 30 { 375_000 } else { 2_560_000 }).collect();
+        let keys = Keyframes { times, bytes };
+        let planned = |start: f64, end: f64| plan(&c, end - start, copy_bytes(&c, start, end, Some(&keys)), "d20", Some(20.0), Frame::Original, 1.0);
+
+        let mb = copy_bytes(&c, 49.218, 56.633, Some(&keys)) / 1e6;
+        assert!((21.3..21.7).contains(&mb), "{mb}");
+        let p = planned(49.218, 56.633);
+        assert_eq!((p.mode, p.width, p.height, p.fps), (Mode::Encode, 1920, 1080, 60));
+        assert_eq!(planned(0.0, 29.0).mode, Mode::Copy, "12 MB of quiet fits as it is");
+        assert_eq!(plan_avg(&c, 7.4, "d20", Some(20.0), Frame::Original, 1.0).mode, Mode::Copy, "the average got it wrong");
+    }
+
+    #[test]
+    fn a_copy_is_cut_on_a_keyframe_and_opens_on_the_in_point() {
+        let c = rl_clip();
+        let keys = Keyframes { times: vec![0.309333, 1.309333, 2.309333], bytes: vec![1, 1, 1] };
+        let cut = CopyCut::new(&c, 2.2, Some(&keys));
+        assert!((cut.ss - 1.310333).abs() < 1e-9 && (cut.lead - 0.889667).abs() < 1e-9, "{cut:?}");
+        assert_eq!(cut.input(&c, 5.0)[1..3], ["-ss", "1.310333"]);
+        assert_eq!(cut.output(Path::new("o.mp4"))[..4], ["-output_ts_offset", "-0.889667", "-avoid_negative_ts", "disabled"]);
+        // On a keyframe (rounded to the millisecond, so a hair before it): no lead-in, nothing to mark.
+        let cut = CopyCut::new(&c, 2.309, Some(&keys));
+        assert!((cut.ss - 2.310333).abs() < 1e-9 && cut.lead == 0.0, "{cut:?}");
+        assert_eq!(cut.output(Path::new("o.mp4"))[..2], ["-avoid_negative_ts", "make_zero"]);
+        // Before the first picture, or with no keyframes to go by: from the In point itself.
+        assert_eq!(CopyCut::new(&c, 0.0, Some(&keys)), CopyCut { ss: 0.0, lead: 0.0 });
+        assert_eq!(CopyCut::new(&c, 2.2, None), CopyCut { ss: 2.2, lead: 0.0 });
+    }
+
+    /// Real exports of a real (made up) clip: still for 6 s, then 6 s of noise. The picture's brightness is the time.
+    #[test]
+    fn exports_fit_and_open_on_the_in_point() {
+        let Some(tools) = crate::ffmpeg::locate() else {
+            eprintln!("skipped: no ffmpeg");
+            return;
+        };
+        let dir = temp_dir("export");
+        let src = dir.join("src.mp4");
+        let made = tools
+            .ffmpeg_cmd()
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=black:s=320x180:r=60:d=12,format=yuv420p,geq=lum='16+floor(T*10)*1.5':cb=128:cr=128,noise=alls=40:allf=t:enable='gte(t,6)'")
+            .args(["-f", "lavfi", "-i", "sine=f=440:r=48000:d=12", "-map", "0:v", "-map", "1:a", "-map", "1:a"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-c:a", "aac"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let size = std::fs::metadata(&src).unwrap().len();
+        let clip = |id: &str| Clip {
+            id: format!("{id}-{}", std::process::id()), path: src.to_string_lossy().into_owned(), file_name: "src.mp4".into(), duration: 12.0,
+            size_bytes: size, width: 320, height: 180, fps: 60.0, video_kbps: size as f64 * 8.0 / 12_000.0 - 140.0,
+            audio_tracks: (0..2).map(|i| AudioTrack { index: i, name: format!("T{i}"), channels: 1 }).collect(), ..rl_clip()
+        };
+        let job = Job::default();
+        let run = |tools: &Tools, clip: &Clip, start: f64, end: f64, limit: f64| {
+            let req = ExportRequest {
+                clip_id: clip.id.clone(), start, end, preset: "custom".into(), limit_mb: Some(limit), canvas: "original".into(),
+                crop_x: 0.5, crop_y: 0.5, crop_h: 1.0, tracks: vec![], file_name: String::new(), copy_to_clipboard: false,
+            };
+            export(&ExportCtx { tools, clip, out_dir: dir.clone(), job: &job }, &req, |_| {}).unwrap().0
+        };
+        // Opens on `start`: the first picture is that moment's, and picture and sound both last as long as the selection.
+        let opens_on = |path: &str, start: f64, dur: f64| {
+            let f = tools.ffmpeg_cmd().args(["-v", "error", "-i", path, "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]).output().unwrap();
+            let luma = f.stdout[..320 * 180].iter().map(|b| *b as f64).sum::<f64>() / (320.0 * 180.0);
+            assert!((luma - (16.0 + (start * 10.0).floor() * 1.5)).abs() < 1.0, "first picture is from {:.1} s, not {start}", (luma - 16.0) / 15.0);
+            let p = tools.ffprobe_cmd().args(["-v", "error", "-show_entries", "stream=start_time,duration", "-of", "csv=p=0", path]).output().unwrap();
+            let text = String::from_utf8_lossy(&p.stdout).into_owned();
+            assert!(text.lines().count() >= 2, "{text}");
+            for l in text.lines() {
+                let (s, d) = l.trim().split_once(',').unwrap();
+                assert!(s.parse::<f64>().unwrap().abs() < 0.04 && (d.parse::<f64>().unwrap() - dur).abs() < 0.08, "start,duration {l} for {dur} s");
+            }
+        };
+
+        // The limit sits between what the average says 3.3 s of the busy half takes and what it really takes.
+        let c = clip("sized");
+        let guess = copy_bytes(&c, 7.75, 11.05, None) / 1e6;
+        let limit = guess * 1.25;
+        let r = run(&tools, &c, 7.75, 11.05, limit);
+        assert_eq!(r.mode, "encode");
+        assert!(r.size_bytes as f64 <= limit * 1e6, "{} bytes, over {limit} MB", r.size_bytes);
+        let r = run(&tools, &c, 1.75, 5.05, limit);
+        assert_eq!(r.mode, "copy", "the quiet half fits as it is");
+        assert!(r.size_bytes as f64 <= limit * 1e6);
+        opens_on(&r.path, 1.75, 3.3);
+        let trimmed = save_trimmed_copy(&tools, &c, 1.75, 5.05, &dir, &job).unwrap();
+        opens_on(&trimmed.to_string_lossy(), 1.75, 3.3);
+
+        // Keyframes that can't be read leave only the average, which picks a copy. It comes out too big, so it's encoded.
+        let no_probe = Tools { ffmpeg: tools.ffmpeg.clone(), ffprobe: dir.join("missing.exe") };
+        let r = run(&no_probe, &clip("guessed"), 7.75, 11.05, limit);
+        assert_eq!(r.mode, "encode");
+        assert!(r.size_bytes as f64 <= limit * 1e6, "{} bytes, over {limit} MB", r.size_bytes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
