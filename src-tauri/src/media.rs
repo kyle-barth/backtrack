@@ -17,7 +17,7 @@ pub fn waveform(lib: &Library, tools: &Tools, clip: &Clip, track: usize, points:
     if track >= clip.audio_tracks.len() {
         return Err(format!("Clip has no audio track {track}."));
     }
-    let key = (clip.id.clone(), track);
+    let key = (clip.id.clone(), clip.size_bytes, track);
     let cached = lib.wave_base.lock().unwrap().get(&key).cloned();
     let base = match cached {
         Some(b) => b,

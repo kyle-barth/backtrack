@@ -27,6 +27,13 @@
      nuke=1                 trash_check: C: deletes files straight away (no Recycle Bin)
      mixed=1                PEAK's clips live on D:\Clips, a drive with no Recycle Bin (a mixed-drive batch)
      checkms=N              trash_check takes N ms (default 40), e.g. checkms=1500 for a slow drive
+   Trim bin (the full versions of trimmed clips, kept for 24 hours):
+     mock=bin               four full clips are in the bin, with 23 h, 14 h, 3 h and 40 min left
+     mock=trimfail          the first trim fails ("open in another program"); trying again works
+     mock=trimslow          a trim takes 3 s
+     mock=restorefail       the first restore fails ("open in another program"); trying again works
+     mock=deletefail        the first delete leaves one full clip behind (with Delete all, the others go); trying again works
+     binsecs=N              a new trim's full clip (and the one with 40 min left) stays only N seconds, to watch one expire
    What's new (the app is 0.4.6 unless version= says otherwise; appVersion returns it):
      mock=updated           it just updated from 0.4.5 to 0.4.6
      updatedfrom=X.Y.Z      it updated from an older version, e.g. updatedfrom=0.4.2 (a catch-up across 4 releases)
@@ -289,6 +296,34 @@ function create(){
   const driveOf = p => { const m = String(p).match(/^[A-Za-z]:/); return m ? m[0].toUpperCase() : String(p).split('\\').slice(0, 4).join('\\'); };   // "C:" or "\\server\share"
   const usedNames = new Set(clips.flatMap(c => c.exports.map(e => lower(e.path))));
 
+  /* ---------------------------------------------------------------- the Trim bin
+     One entry per trimmed clip: always its full version, however often it's trimmed, and each trim restarts its 24 hours.
+     at / len: the part the trimmed clip kept, selected again on restore. cuts: the same for the made-up waveforms. */
+  const DAY = 86400000, fullBin = new Map(), cuts = new Map();   // clip id → {clip, at, len, trimmedAt, expiresAt, cut} | {at, of}
+  const binSecs = qp('binsecs') ? +qp('binsecs')[1]*1000 : 0;
+  let trimFails = flags.has('trimfail') ? 1 : 0, restoreFails = flags.has('restorefail') ? 1 : 0, deleteFails = flags.has('deletefail') ? 1 : 0;
+  const IN_USE = 'The file is open in another program. Close it and try again.', BUSY = 'An export is running; try again when it finishes.';
+  // the backend's one job slot: exports, trimmed copies, trims and restores take turns, so no file is swapped while it's read
+  let slot = false;
+  const hold = p => { slot = true; return p.finally(() => { slot = false; }); };
+  function trimNow(c, start, end, at){
+    const cut = cuts.get(c.id) || {at:0, of:c.duration}, e = fullBin.get(c.id) || {clip:clone(c), at:0, cut:cuts.get(c.id)}, len = Math.round((end - start)*1000)/1000;
+    fullBin.set(c.id, Object.assign(e, {at:e.at + start, len, trimmedAt:at, expiresAt:at + (binSecs || DAY)}));
+    cuts.set(c.id, {at:cut.at + start, of:cut.of});
+    c.sizeBytes = Math.round(c.sizeBytes*(end - Math.max(0, start - 1.2))/c.duration); c.duration = len;   // like save_trimmed_copy, it holds the bytes from the keyframe before In
+    c.edits = Object.assign({}, c.edits, {inT:0, outT:len, markers:(c.edits && c.edits.markers || []).filter(m => m >= start && m <= end).map(m => Math.round((m - start)*1000)/1000)});
+    if (c.thumb && start > .01) c.thumb = c.thumb.replace(/#.*$/, '') + '#in-' + Math.round((cut.at + start)*1000);
+    forgetWave(c.id); clearTimeout(trimThumbT.get(c.id));
+  }
+  const forgetWave = id => [...waveCache.keys()].filter(k => k.startsWith(id + ':')).forEach(k => waveCache.delete(k));
+  if (flags.has('bin')) [['rocket-league', 1, 18, 41, .6], ['counter-strike-2', 0, 40, 62, 9.4], ['peak', 1, 30, 52, 20.7], ['helldivers', 1, 9, 31, 23.33]].forEach(([g, i, a, b, ago]) => {
+    trimNow(clips.filter(c => c.gameId === g)[i], a, b, Date.now() - ago*3600000);
+    if (binSecs) fullBin.forEach(e => { e.expiresAt = e.trimmedAt + DAY; });
+  });
+  if (binSecs) fullBin.forEach(e => { if (e.expiresAt - Date.now() < 3600000) e.expiresAt = Date.now() + binSecs; });
+  // expired full clips go for good, by themselves
+  setInterval(() => { let n = 0; for (const [id, e] of fullBin) if (e.expiresAt <= Date.now()){ fullBin.delete(id); n++; } if (n) emit('library-changed', null); }, 500);
+
   function waveKind(name){ return /^game$/i.test(name) ? 'game' : /^mic$/i.test(name) ? 'mic' : 'voice'; }
 
   /* ---------------------------------------------------------------- the recorder (phase 2) */
@@ -489,7 +524,9 @@ function create(){
       if (!t) throw `Audio track ${track} doesn't exist in this clip.`;
       const key = clipId + ':' + track;
       let src = waveCache.get(key), cached = !!src;
-      if (!src){ src = genWave(waveKind(t.name), c.duration, hash(clipId) + track*7, story.has(clipId)); waveCache.set(key, src); }
+      if (!src){   // a trimmed clip sounds like the part of the full one it kept
+        const cut = cuts.get(clipId), full = genWave(waveKind(t.name), cut ? cut.of : c.duration, hash(clipId) + track*7, story.has(clipId));
+        src = cut ? full.subarray(Math.floor(cut.at*SR), Math.ceil((cut.at + c.duration)*SR)) : full; waveCache.set(key, src); }
       return delay(cached ? 25 : 300 + track*140, resample(src, Math.max(1, Math.min(20000, points|0))));
     },
     prepare_audio({clipId}){
@@ -498,7 +535,7 @@ function create(){
       return delay(150, c.audioTracks.map(t => ({index:t.index, name:t.name, path:`${CACHE}\\audio\\${c.id}_${t.index}.m4a`})));
     },
     export_clip({req}){
-      if (job) return Promise.reject('Another export is already running.');
+      if (job || slot) return Promise.reject('Another export is already running.');
       if (!settings.ffmpegPath) return Promise.reject("FFmpeg wasn't found. Install it (winget install Gyan.FFmpeg.Essentials) and restart Backtrack.");
       const c = need(req.clipId);
       if (!(req.end > req.start)) return Promise.reject('The selection is empty.');
@@ -534,7 +571,7 @@ function create(){
     },
     cancel_export(){ if (job) job.cancel(); },
     save_trimmed_copy({clipId, start, end}){
-      if (job) return Promise.reject('An export is running; try again when it finishes.');
+      if (job || slot) return Promise.reject(BUSY);
       const c = need(clipId);
       if (!(end > start)) return Promise.reject('The selection is empty.');
       const s0 = Math.max(0, start - 1.2);   // cuts snap to the earlier keyframe
@@ -544,7 +581,50 @@ function create(){
       const path = settings.exportDir + '\\' + name; usedNames.add(lower(path));
       const sizeBytes = Math.round(c.sizeBytes*(end - s0)/c.duration);
       c.exports.unshift({path, sizeBytes, preset:'lossless', width:c.width, height:c.height, fps:Math.round(c.fps), at:Date.now()});
-      return delay(700, {path, sizeBytes});
+      return hold(delay(700, {path, sizeBytes}));
+    },
+    trim_clip({clipId, start, end}){
+      if (job || slot) return Promise.reject(BUSY);
+      if (!settings.ffmpegPath) return Promise.reject("FFmpeg wasn't found. Install it (winget install Gyan.FFmpeg.Essentials) and restart Backtrack.");
+      const c = need(clipId);
+      if (!(end > start)) return Promise.reject('The selection is empty.');
+      return hold(delay(flags.has('trimslow') ? 3000 : 900).then(() => {
+        if (trimFails > 0){ trimFails--; throw IN_USE; }
+        trimNow(c, Math.max(0, start), Math.min(c.duration, end), Date.now());
+        setTimeout(() => emit('library-changed', null), 60);
+        return clone(c);
+      }));
+    },
+    list_bin: () => delay(20, [...fullBin].map(([id, {clip:c, trimmedAt, expiresAt}]) => ({id:'full-' + id, clipId:id, fileName:c.fileName, game:c.game, gameId:c.gameId,
+      recordedAt:c.recordedAt, thumb:c.thumb, width:c.width, height:c.height, duration:c.duration, sizeBytes:c.sizeBytes, trimmedAt, expiresAt}))),
+    // the full clip takes the trimmed one's place (or its old place, if that was deleted), with what was selected still selected
+    restore_full({ids}){
+      if (job || slot) return Promise.reject(BUSY);
+      return hold(delay(120).then(() => {
+        const restored = [], failed = [];
+        for (const id of ids || []){
+          const key = id.replace(/^full-/, ''), e = fullBin.get(key), t = byId(key), ms = v => Math.round(v*1000)/1000;
+          if (!e){ failed.push({id, error:'It’s no longer in the Trim bin.'}); continue; }
+          if (restoreFails > 0){ restoreFails--; failed.push({id, error:IN_USE}); continue; }
+          const c = e.clip, marks = c.edits && c.edits.markers || [], added = t && t.edits.markers || [];
+          if (t){ Object.assign(c, {fav:t.fav, exports:t.exports}); clips.splice(clips.indexOf(t), 1); }
+          c.edits = Object.assign({}, c.edits, t && t.edits, {inT:ms(e.at), outT:ms(e.at + e.len), markers:[...new Set([...marks, ...added.map(m => ms(m + e.at))])].sort((a, b) => a - b)});
+          clips.push(c); fullBin.delete(key); e.cut ? cuts.set(key, e.cut) : cuts.delete(key); forgetWave(key); restored.push(id);
+        }
+        setTimeout(() => emit('library-changed', null), 60);
+        return {restored, failed};
+      }));
+    },
+    delete_full({ids}){
+      return delay(120).then(() => {
+        const deleted = [], failed = [];
+        for (const id of ids || []) {
+          if (deleteFails > 0){ deleteFails--; failed.push({id, error:IN_USE}); continue; }
+          fullBin.delete(id.replace(/^full-/, '')); deleted.push(id);   // one that ran out meanwhile is gone too, which is what was asked
+        }
+        setTimeout(() => emit('library-changed', null), 60);
+        return {deleted, failed};
+      });
     },
     copy_file: ({path}) => { logs.push(['info', 'copy_file ' + path]); return delay(40); },
     reveal: ({path}) => { logs.push(['info', 'reveal ' + path]); return delay(30); },

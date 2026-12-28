@@ -12,6 +12,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 const CLIP_EXTS: [&str; 3] = ["mp4", "mov", "mkv"];
+/// Smaller files than this aren't taken for clips.
+pub const MIN_SIZE: u64 = 64 * 1024;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +94,12 @@ pub struct Clip {
     pub edits: Option<Edits>,
     pub exports: Vec<ExportRecord>,
     pub source: String,
+    /// When the file was last changed (ms since epoch). A trim changes a clip's file but not its path, so the UI puts
+    /// this in the video's URL, or the window would play the one it still has.
+    pub modified: u64,
+    /// When Backtrack trimmed this file (trim_bin.rs), if it did.
+    #[serde(skip)]
+    pub trimmed: Option<u64>,
 }
 
 /// Cached ffprobe result for one file.
@@ -114,16 +122,31 @@ struct Probe {
     /// Markers from a clip Backtrack recorded (BACKTRACK_META).
     #[serde(default)]
     bt_markers: Vec<f64>,
+    /// When Backtrack trimmed the file (BACKTRACK_META). GG's trim points and thumbnail are of the full clip then.
+    #[serde(default)]
+    trimmed: Option<u64>,
 }
 
+impl Probe {
+    /// The game's name: from the clip's metadata, or its file name.
+    fn game(&self, stem: &str) -> String {
+        self.gg_game
+            .clone()
+            .filter(|g| !g.trim().is_empty())
+            .map(|g| if g.starts_with("moments.") { "Desktop capture".to_string() } else { g })
+            .unwrap_or_else(|| game_from_stem(stem))
+    }
+}
+
+/// What the user did with a clip, kept in store.json.
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
-struct UserEntry {
+pub struct UserEntry {
     #[serde(default)]
-    fav: bool,
+    pub fav: bool,
     #[serde(default)]
-    edits: Option<Edits>,
+    pub edits: Option<Edits>,
     #[serde(default)]
-    exports: Vec<ExportRecord>,
+    pub exports: Vec<ExportRecord>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -136,18 +159,22 @@ struct Store {
 pub struct Forgotten {
     key: String,
     probe: Option<Probe>,
-    entry: Option<UserEntry>,
+    pub entry: Option<UserEntry>,
 }
 
 pub struct Library {
+    store_file: PathBuf,
+    index_file: PathBuf,
+    /// The thumbnail cache.
+    pub thumbs: PathBuf,
     index: Mutex<HashMap<String, Probe>>,
     store: Mutex<Store>,
     clips: Mutex<Vec<Clip>>,
     scan_lock: Mutex<()>,
     /// Files ffprobe couldn't read, with the (size, mtime) they had at the time.
     unreadable: Mutex<HashMap<String, (u64, u64)>>,
-    /// Decoded waveform peaks at 100 points per second, per (clip id, audio track).
-    pub wave_base: Mutex<HashMap<(String, usize), Arc<Vec<f32>>>>,
+    /// Decoded waveform peaks at 100 points per second, per (clip id, file size, audio track): a trim changes the size.
+    pub wave_base: Mutex<HashMap<(String, u64, usize), Arc<Vec<f32>>>>,
     /// A thumbnail run is going, and whether another was asked for since it last looked for work.
     pub thumbs_busy: AtomicBool,
     pub thumbs_again: AtomicBool,
@@ -164,9 +191,15 @@ pub struct ThumbJob {
 
 /// A clip trimmed at the start shows the first frame of its trim, the one its exports start on: (time, cache file
 /// name). The time is in the name, so a new trim gets a new file (and the window doesn't show a cached old one).
-fn trim_thumb(id: &str, edits: Option<&Edits>) -> Option<(f64, String)> {
-    let at = edits?.in_t;
-    (at.is_finite() && at > 0.01).then(|| (at, format!("{id}-in-{}.jpg", (at * 1000.0).round() as u64)))
+/// A clip whose file was trimmed (`trimmed`: when) always shows its first selected frame, under a name of its own: the
+/// full clip's thumbnails have the same clip id.
+pub fn trim_thumb(id: &str, trimmed: Option<u64>, edits: Option<&Edits>) -> Option<(f64, String)> {
+    let at = edits.map(|e| e.in_t).filter(|t| t.is_finite() && *t > 0.01);
+    let ms = |at: f64| (at * 1000.0).round() as u64;
+    match trimmed {
+        Some(when) => Some((at.unwrap_or(0.0), format!("{id}-{when:x}-in-{}.jpg", ms(at.unwrap_or(0.0))))),
+        None => at.map(|at| (at, format!("{id}-in-{}.jpg", ms(at)))),
+    }
 }
 
 /// Where an untrimmed clip's own thumbnail is taken from: a little way in, past a fade or a black first frame.
@@ -174,11 +207,11 @@ fn default_thumb_at(duration: f64) -> f64 {
     (duration * 0.3).clamp(0.0, 3.0)
 }
 
-/// Is `name` one of the trimmed-clip thumbnails trim_thumb names ("<hex id>-in-<ms>.jpg")?
+/// Is `name` one of the trimmed-clip thumbnails trim_thumb names ("<hex id>-in-<ms>.jpg", "<hex id>-<hex>-in-<ms>.jpg")?
 fn is_trim_thumb(name: &str) -> bool {
     let Some(base) = name.strip_suffix(".jpg") else { return false };
     let Some((id, ms)) = base.split_once("-in-") else { return false };
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()) && !ms.is_empty() && ms.chars().all(|c| c.is_ascii_digit())
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && !ms.is_empty() && ms.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Delete trimmed-clip thumbnails in `dir` that are no longer in `keep` (a trim that changed, a clip that's gone).
@@ -199,9 +232,20 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
 
 impl Library {
     pub fn load() -> Library {
+        Library::at(&util::data_dir(), &util::cache_dir())
+    }
+
+    /// A library that keeps the user's data in `data` and its cache in `cache`.
+    pub fn at(data: &Path, cache: &Path) -> Library {
+        let thumbs = cache.join("thumbs");
+        let _ = std::fs::create_dir_all(&thumbs);
+        let (store_file, index_file) = (data.join("store.json"), cache.join("index.json"));
         Library {
-            index: Mutex::new(read_json(&util::cache_dir().join("index.json"))),
-            store: Mutex::new(util::read_json_kept(&util::data_dir().join("store.json"))),
+            index: Mutex::new(read_json(&index_file)),
+            store: Mutex::new(util::read_json_kept(&store_file)),
+            store_file,
+            index_file,
+            thumbs,
             clips: Mutex::new(Vec::new()),
             scan_lock: Mutex::new(()),
             unreadable: Mutex::new(HashMap::new()),
@@ -212,7 +256,7 @@ impl Library {
     }
 
     fn save_store(&self, store: &Store) {
-        if let Err(e) = util::write_json_atomic(&util::data_dir().join("store.json"), store) {
+        if let Err(e) = util::write_json_atomic(&self.store_file, store) {
             util::log("error", &format!("saving store.json: {e}"));
         }
     }
@@ -253,7 +297,7 @@ impl Library {
                     continue;
                 }
                 let Ok(meta) = entry.metadata() else { continue };
-                if !meta.is_file() || meta.len() < 64 * 1024 {
+                if !meta.is_file() || meta.len() < MIN_SIZE {
                     continue;
                 }
                 let mtime = meta.modified().map(util::system_time_ms).unwrap_or(0);
@@ -290,9 +334,13 @@ impl Library {
                                 p.created = f.created;
                                 results.lock().unwrap().push((f.key.clone(), p));
                             }
-                            // Either still being written (it will change and be probed again) or broken.
+                            // Either still being written (it will change and be probed again) or broken. One that could be
+                            // read before is tried again at the next scan.
                             Err(e) => {
                                 util::log("warn", &format!("probe failed for {}: {}", f.path.display(), e.lines().last().unwrap_or("")));
+                                if self.index.lock().unwrap().contains_key(&f.key) {
+                                    continue;
+                                }
                                 self.unreadable.lock().unwrap().insert(f.key.clone(), (f.size, f.mtime));
                             }
                         }
@@ -303,7 +351,7 @@ impl Library {
             // New probes in, files that no longer exist out; written only if that changed anything.
             let live: std::collections::HashSet<&str> = found.iter().map(|f| f.key.as_str()).collect();
             if update_index(&mut index, results.into_inner().unwrap(), &live) {
-                if let Err(e) = util::write_json_atomic(&util::cache_dir().join("index.json"), &*index) {
+                if let Err(e) = util::write_json_atomic(&self.index_file, &*index) {
                     util::log("error", &format!("saving index.json: {e}"));
                 }
             }
@@ -312,19 +360,15 @@ impl Library {
         // 3. Build the clip list.
         let index = self.index.lock().unwrap();
         let store = self.store.lock().unwrap();
-        let thumb_cache = util::cache_sub("thumbs");
+        let thumb_cache = &self.thumbs;
         let mut clips: Vec<Clip> = Vec::new();
         for f in &found {
-            let Some(p) = index.get(&f.key) else { continue };
+            // Not with what was read from an earlier version of the file: its length and trim points would be wrong.
+            let Some(p) = index.get(&f.key).filter(|p| p.size == f.size && p.mtime == f.mtime) else { continue };
             let id = util::fnv_hex(&f.key);
             let file_name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let stem = f.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let game = p
-                .gg_game
-                .clone()
-                .filter(|g| !g.trim().is_empty())
-                .map(|g| if g.starts_with("moments.") { "Desktop capture".to_string() } else { g })
-                .unwrap_or_else(|| game_from_stem(&stem));
+            let game = p.game(&stem);
             let dir = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
             let user = store.clips.get(&f.key).cloned().unwrap_or_default();
             let edits = user.edits.clone().or_else(|| {
@@ -333,14 +377,15 @@ impl Library {
                 })
             });
             // A clip trimmed at the start shows its first trimmed frame once that's been made (thumbs_wanted); until
-            // then, and for every other clip, GG's thumbnail or the one Backtrack made.
-            let thumb = trim_thumb(&id, edits.as_ref())
-                .map(|(_, name)| thumb_cache.join(name))
-                .filter(|t| t.is_file())
-                .or_else(|| p.gg_thumb.as_ref().map(PathBuf::from).filter(|t| t.is_file()))
-                .or_else(|| thumb_maps.get(&dir).and_then(|m| m.get(&stem.to_lowercase()).cloned()))
-                .or_else(|| Some(thumb_cache.join(format!("{id}.jpg"))).filter(|t| t.is_file()))
-                .map(|t| t.to_string_lossy().into_owned());
+            // then, and for every other clip, GG's thumbnail or the one Backtrack made. If the file itself was trimmed,
+            // those show the full clip, so it has only its own.
+            let own = trim_thumb(&id, p.trimmed, edits.as_ref()).map(|(_, name)| thumb_cache.join(name)).filter(|t| t.is_file());
+            let full = || {
+                p.gg_thumb.as_ref().map(PathBuf::from).filter(|t| t.is_file())
+                    .or_else(|| thumb_maps.get(&dir).and_then(|m| m.get(&stem.to_lowercase()).cloned()))
+                    .or_else(|| Some(thumb_cache.join(format!("{id}.jpg"))).filter(|t| t.is_file()))
+            };
+            let thumb = own.or_else(|| if p.trimmed.is_none() { full() } else { None }).map(|t| t.to_string_lossy().into_owned());
             clips.push(Clip {
                 id,
                 path: f.path.to_string_lossy().into_owned(),
@@ -360,6 +405,8 @@ impl Library {
                 edits,
                 exports: user.exports.clone(),
                 source: if p.gg { "gg".into() } else { "backtrack".into() },
+                modified: f.mtime,
+                trimmed: p.trimmed,
             });
         }
         // One display name per game: GG's name wins over one guessed from a file name
@@ -401,13 +448,16 @@ impl Library {
         for c in clips.iter() {
             let shows = |name: &str| c.thumb.as_deref().and_then(|t| Path::new(t).file_name()).map_or(false, |n| n == name);
             let job = |at: f64, name: String| ThumbJob { id: c.id.clone(), path: c.path.clone(), at, name };
-            if let Some((at, name)) = trim_thumb(&c.id, c.edits.as_ref()) {
+            if let Some((at, name)) = trim_thumb(&c.id, c.trimmed, c.edits.as_ref()) {
                 if shows(&name) {
                     continue;
                 }
                 if !failed.contains(&name) {
                     jobs.push(job(at, name));
                     continue;
+                }
+                if c.trimmed.is_some() {
+                    continue; // "<id>.jpg" is the full clip's
                 }
             }
             let name = format!("{}.jpg", c.id);
@@ -426,7 +476,7 @@ impl Library {
             if let Some(name) = c.thumb.as_deref().and_then(|t| Path::new(t).file_name()) {
                 keep.insert(name.to_string_lossy().into_owned());
             }
-            if let Some((_, name)) = trim_thumb(&c.id, c.edits.as_ref()) {
+            if let Some((_, name)) = trim_thumb(&c.id, c.trimmed, c.edits.as_ref()) {
                 keep.insert(name);
             }
         }
@@ -490,12 +540,32 @@ impl Library {
         Ok(())
     }
 
+    /// Hold off scans while a clip's file is being swapped: one that looked just then would find it missing.
+    pub fn hold_scans(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.scan_lock.lock().unwrap()
+    }
+
+    /// What's saved for the clip at `path`, if anything is.
+    pub fn user(&self, path: &Path) -> Option<UserEntry> {
+        self.store.lock().unwrap().clips.get(&util::path_key(path)).cloned()
+    }
+
+    /// Replace what's saved for the clip at `path`, on the disk before it returns. The next scan shows it.
+    pub fn set_user(&self, path: &Path, entry: UserEntry) -> Result<(), String> {
+        let mut store = self.store.lock().unwrap();
+        store.clips.insert(util::path_key(path), entry);
+        util::write_json_synced(&self.store_file, &*store).inspect_err(|e| util::log("error", &format!("saving store.json: {e}")))
+    }
+
     /// Drop a clip whose file is gone. Returns what was dropped, so `remember` can put it back
     /// if the file comes back from the Recycle Bin (Undo).
     pub fn forget(&self, id: &str) -> Option<Forgotten> {
-        let mut clips = self.clips.lock().unwrap();
-        let pos = clips.iter().position(|c| c.id == id)?;
-        let clip = clips.remove(pos);
+        let clip = {
+            // Not held while the others are locked: a scan locks those first, then this.
+            let mut clips = self.clips.lock().unwrap();
+            let pos = clips.iter().position(|c| c.id == id)?;
+            clips.remove(pos)
+        };
         let key = util::path_key(Path::new(&clip.path));
         let probe = self.index.lock().unwrap().remove(&key);
         let mut store = self.store.lock().unwrap();
@@ -585,6 +655,37 @@ fn num(v: &Value) -> Option<f64> {
     }
 }
 
+/// One file as a clip, read afresh, with nothing the user did to it: for files outside the library (trim_bin.rs).
+pub fn read_clip(tools: &Tools, path: &Path) -> Result<Clip, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let p = probe(tools, path)?;
+    let modified = meta.modified().map(util::system_time_ms).unwrap_or(0);
+    let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let game = p.game(&stem);
+    Ok(Clip {
+        id: util::fnv_hex(&util::path_key(path)),
+        path: path.to_string_lossy().into_owned(),
+        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        game_id: util::slugify(&game),
+        game,
+        recorded_at: p.gg_recorded.unwrap_or_else(|| meta.created().map(util::system_time_ms).unwrap_or(modified)),
+        duration: p.duration,
+        size_bytes: meta.len(),
+        width: p.width,
+        height: p.height,
+        fps: p.fps,
+        video_kbps: p.video_kbps,
+        audio_tracks: p.audio,
+        thumb: None,
+        fav: false,
+        edits: None,
+        exports: vec![],
+        source: if p.gg { "gg".into() } else { "backtrack".into() },
+        modified,
+        trimmed: p.trimmed,
+    })
+}
+
 fn probe(tools: &Tools, path: &Path) -> Result<Probe, String> {
     let out = tools
         .ffprobe_cmd()
@@ -642,6 +743,7 @@ fn probe(tools: &Tools, path: &Path) -> Result<Probe, String> {
     if let Some(meta) = format["tags"]["BACKTRACK_META"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()) {
         p.gg_game = meta["game"].as_str().map(str::to_string).filter(|s| !s.trim().is_empty());
         p.gg_recorded = meta["recordedAt"].as_u64();
+        p.trimmed = meta["trimmed"].as_u64();
         p.bt_markers = meta["markers"].as_array().map(|a| a.iter().filter_map(|v| v.as_f64()).collect()).unwrap_or_default();
     }
     // SteelSeries GG splits a JSON blob across STEELSERIES_META0000, 0001, ... tags.
@@ -656,14 +758,14 @@ fn probe(tools: &Tools, path: &Path) -> Result<Probe, String> {
                     // GG stores an untranslated key for desktop recordings.
                     if g.starts_with("moments.") { "Desktop capture".to_string() } else { g.trim().to_string() }
                 }).filter(|s| !s.is_empty());
-                if meta["is_manually_trimmed"].as_bool() == Some(true) {
+                if meta["is_manually_trimmed"].as_bool() == Some(true) && p.trimmed.is_none() {
                     if let (Some(a), Some(b)) = (num(&meta["clip_start_point"]), num(&meta["clip_end_point"])) {
                         if b > a && b - a >= 0.5 {
                             p.gg_trim = Some((a.max(0.0), b.min(p.duration)));
                         }
                     }
                 }
-                p.gg_thumb = meta["thumbnail_path"].as_str().map(str::to_string);
+                p.gg_thumb = meta["thumbnail_path"].as_str().map(str::to_string).filter(|_| p.trimmed.is_none());
                 p.gg_recorded = meta["recording_timestamp"].as_str().and_then(util::parse_iso_utc_ms);
             } else {
                 p.gg = true;
@@ -716,13 +818,16 @@ mod tests {
             id: id.into(), path: format!("C:\\Clips\\{id}.mp4"), file_name: format!("{id}.mp4"), game: "Rocket League".into(),
             game_id: "rocket-league".into(), recorded_at: 0, duration: 60.0, size_bytes: 1 << 20, width: 1920, height: 1080,
             fps: 60.0, video_kbps: 25_000.0, audio_tracks: vec![], thumb: None, fav: false, edits: None, exports: vec![],
-            source: "backtrack".into(),
+            source: "backtrack".into(), modified: 0, trimmed: None,
         }
     }
 
     /// A library in memory only: nothing read from or written to the user's folders.
     fn library(clips: Vec<Clip>) -> Library {
         Library {
+            store_file: PathBuf::new(),
+            index_file: PathBuf::new(),
+            thumbs: PathBuf::new(),
             index: Mutex::new(HashMap::new()),
             store: Mutex::new(Store::default()),
             clips: Mutex::new(clips),
@@ -776,6 +881,20 @@ mod tests {
         // Short clips: 30% of the way in, not past the end.
         let short = library(vec![Clip { duration: 2.0, ..clip("a") }]);
         assert!((short.thumbs_wanted(&HashSet::new())[0].at - 0.6).abs() < 1e-9);
+    }
+
+    /// Once the file itself is trimmed, the clip shows its own first frame, never the full clip's thumbnail: neither
+    /// "a.jpg" nor GG's. Trimming it again makes a new name, and old ones are cleaned up like any other trim's.
+    #[test]
+    fn a_trimmed_file_has_thumbnails_of_its_own() {
+        let whole = Edits { out_t: 12.0, ..Edits::default() };
+        let cut = |when: u64, in_t: f64| Clip { trimmed: Some(when), edits: Some(Edits { in_t, ..whole.clone() }), ..clip("a") };
+        let lib = library(vec![cut(0x1f, 0.0)]);
+        let jobs = lib.thumbs_wanted(&HashSet::new());
+        assert_eq!((names(&jobs), jobs[0].at), (vec!["a-1f-in-0.jpg"], 0.0));
+        assert_eq!(names(&library(vec![cut(0x20, 2.5)]).thumbs_wanted(&HashSet::new())), vec!["a-20-in-2500.jpg"]);
+        assert!(lib.thumbs_wanted(&["a-1f-in-0.jpg".to_string()].into()).is_empty(), "no falling back to the full clip's a.jpg");
+        assert!(is_trim_thumb("a-1f-in-0.jpg") && !is_trim_thumb("a-1f-full.jpg"));
     }
 
     /// A thumbnail that couldn't be made isn't tried again on every rescan. A trimmed clip whose own failed still gets

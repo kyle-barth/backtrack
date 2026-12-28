@@ -38,6 +38,10 @@ Every call returns a Promise. Failures reject with the backend's human-readable 
 | `prepareAudio(clipId)` | `prepare_audio { clipId }` |
 | `exportClip(req)`, `cancelExport()` | `export_clip { req }`, `cancel_export` |
 | `saveTrimmedCopy(clipId, start, end)` | `save_trimmed_copy { clipId, start, end }` |
+| `trimClip(clipId, start, end)` → the trimmed `Clip` | `trim_clip { clipId, start, end }` (the clip keeps its id, path, favourite, crop, exports and the markers inside; its full version goes to the Trim bin for 24 hours) |
+| `listBin()` → full clips `{ id, clipId, game, gameId, recordedAt, thumb, duration, sizeBytes, trimmedAt, expiresAt, … }` | `list_bin` |
+| `restoreFull(ids)` → `{ restored, failed: [{ id, error }] }` | `restore_full { ids }` (the full clip replaces the trimmed one, with In / Out at the part that was kept; like a trim, it waits its turn with exports) |
+| `deleteFull(ids)` → `{ deleted, failed: [{ id, error }] }` | `delete_full { ids }` (for good, no Recycle Bin) |
 | `copyFile(path)`, `reveal(path)`, `openPath(path)`, `openDiscord()`, `openSupport()` | `copy_file`, `reveal`, `open_path`, `open_discord`, `open_support` |
 | `trashClip(clipId)` | `trash_clip { clipId }` |
 | `trashCheck(clipIds)` → `{ fits, drives: [{ drive, bytes, capacity, permanent, clipIds }] }` | `trash_check { clipIds }` (no file changes: can each drive's Recycle Bin keep its part of the batch? `clipIds` = the requested clips on that drive) |
@@ -49,7 +53,7 @@ Every call returns a Promise. Failures reject with the backend's human-readable 
 | `toggleMicMute()`, `addMarker()` | `toggle_mic_mute`, `add_marker` |
 | `listAudioDevices()`, `listMonitors()` | `list_audio_devices`, `list_monitors` |
 | `on('library-changed' \| 'export-progress' \| 'recorder-status' \| 'clip-saved', fn)` → `unsubscribe()` | `event.listen`, unwraps `e.payload` |
-| `src(path)` | `core.convertFileSrc(path)` (`''` for a null path) |
+| `src(path, v)` | `core.convertFileSrc(path)`, with `?v=` when `v` is given (`''` for a null path) |
 | `pickFolder({title, defaultPath})` → path or `null` | `dialog.open({ directory: true, multiple: false, … })` |
 | `window.minimize / toggleMaximize / close / startDragging()` | `window.getCurrentWindow().…` |
 | `appVersion()` | `app.getVersion()` |
@@ -67,6 +71,7 @@ I checked the real branch by running the UI against a fake `window.__TAURI__` th
 - **Clips:** 27 sample clips with made-up dates plus generated older ones, giving 269 clips in 10 games (Rocket League: 155). The names keep their ™/® (e.g. "HELLDIVERS™ 2"). Some games have 2 tracks or an unnamed "Track 2", to exercise the lane mapping. The newest Rocket League clip carries GG-style trim points (24.25 → 48.15) and two markers.
 - **Thumbnails:** none by default, so every card shows the "no thumbnail yet" placeholder. Pass `?thumbs=<folder url>/` to load `<gameId>__<date>__<time>.jpg` images from a folder of your own.
 - **Dates:** everything shifts so the newest clip is 3 minutes old. This lets the "New" and "Just saved" states render against the real current date. Add `mock=static` to keep the original dates.
+- **Trim bin:** empty by default. `mock=bin` puts 4 full clips in it (23 h, 14 h, 3 h and 40 min left), `binsecs=N` makes the last one expire after N seconds, `mock=trimfail`, `mock=restorefail` and `mock=deletefail` fail the first trim, restore or delete (Delete all leaves one behind), and `mock=trimslow` makes a trim take 3 s. Flags combine with commas: `mock=bin,trimslow`.
 - **Media:** there are no video or audio files, so `src()` returns `''` for clip and audio paths and the editor runs its clock fallback (the still thumbnail gets a subtle camera drift in the mock only). Waveforms come from the prototype's generators, resampled to the requested `points`, with a 0.3–0.6 s first-call delay so the loading shimmer shows.
 - **Export:** it mirrors the backend maths (copy versus encode, ladder, never upscales) and emits `export-progress` in the real stage order (`analyse` 0–30 %, `encode` 30–97 %, `finish` 100; copy mode sends `copy` then `finish`). It runs about 3× faster than real x264 so tests finish quickly, rejects with `"cancelled"` on cancel, records an `ExportRecord`, and de-duplicates file names.
 - **Folders:** `list_clips` only returns clips under the current `clipDirs`, so removing the folder empties the library just as the real backend would. `trash_clip` and `save_settings` (when the folders change) emit `library-changed`.
@@ -86,7 +91,7 @@ I checked the real branch by running the UI against a fake `window.__TAURI__` th
   - **By game / By date** is remembered (`localStorage`, `bt.libGroup`). The editor's Previous / Next clip follow it: By date steps through every clip in the order that view shows them; By game (and a single game's page) stays in the clip's game.
   - **Clip actions:** favourite, Show in folder, and Move to Recycle Bin (a confirm dialog that names the file, with Cancel focused). They're in the editor and in a new right-click menu on library cards.
   - **Multi-select:** select clips (hover check, Ctrl/Shift+click, right-click → Select, a group's Select all, Space, Ctrl+A) and move them to the Recycle Bin in one go (`trash_check` first: when the Recycle Bin can't keep them the confirm says "Delete permanently"), with Undo (`restore_clips`); or add them to Favourites (`set_favourites`, with Undo).
-- **Editor preview:** a muted `<video>` (`BT.src(clip.path)`). The playhead follows `video.currentTime` on each animation frame. Play/pause, seeking, frame step (1/fps), selection loop and speed all act on the video.
+- **Editor preview:** a muted `<video>` (`BT.src(clip.path, clip.modified)`: a trim changes the file but not its path). The playhead follows `video.currentTime` on each animation frame. Play/pause, seeking, frame step (1/fps), selection loop and speed all act on the video.
   - **Audio:** `prepare_audio` gives one `<audio>` per track, re-synced on play, pause, seek and rate change, and every 250 ms whenever it drifts more than 80 ms. Lane volume and mute set `audio.volume` (times the preview volume).
   - **Fallback:** if the video can't play, it falls back to a clock with the thumbnail and a "Preview unavailable · it still exports" note.
 - **Lanes:** built from `clip.audioTracks` (Game → "Game", Chat → "Voice chat", Mic → "Mic", anything else keeps its name). Lane colours are kept. Waveforms come from `get_waveform` with `points` sized to the timeline width (rounded up to 256, re-requested when you zoom in), with a shimmer until they arrive.
@@ -142,7 +147,7 @@ Contract: the "Phase 2: the recorder" section of `../API.md`. Everything below g
 - **Live state:** `recorder_status` at start-up, then every `recorder-status` event, drives the library card and the live parts of Settings. Ticks arrive about twice a second, so only the changing bits are touched (meters, gauge, wave, status line). A switch to `error` raises a toast with the message and **Restart Backtrack**.
 - **No replay buffer controls in the title bar, and no Save now button:** the save hotkey and the tray menu's **Save clip** save clips; the library card, Settings → Capture and the tray show the state.
 - **Library card** (the approved design): the switch calls `set_buffer`. The mini wave scrolls with max(Game, Mic) from `status.tracks[].level`, one bar per tick, with the last three bars red for "now". A thin gauge shows `filledSecs / bufferSecs`; the footer says "Saves the last 60 s" and "45 s ready" or "Full". The subtitle reads "Recording · 1080p60" (plus "mic muted"), and the tooltip has the size, fps and encoder.
-- **clip-saved:** shows "Clip saved · Rocket League · 60 s" with **Open**. If `library-changed` hasn't indexed the file yet, Open waits for it (matched on `path`, case-insensitive, for up to 30 s) and then opens the clip in the editor. The library's hero then shows it as "Just saved". Markers from the Mark hotkey arrive through `clip.edits.markers` like GG's, so the editor shows them and trims snap to them.
+- **clip-saved:** shows "Clip saved · Rocket League · 60 s" with **Open**. If `library-changed` hasn't indexed the file yet, Open waits for it (matched on `path`, case-insensitive, for up to 30 s) and then opens the clip in the editor. The library's hero then shows it as "Just saved". Markers from the Mark hotkey arrive through `clip.edits.markers` like GG's, so the editor shows them and In and Out snap to them.
 - **Settings → Capture** (restored to the approved two-column layout; the "coming soon" note and SOON chip are gone). Every control saves `settings.recorder` via `save_settings`, except the on/off switch, which uses `set_buffer`. A toast says when the buffer restarted.
   - **Header:** a live status card shows the state, game, encoder and RAM, or the error.
   - **Replay buffer:** on/off, length 15 / 30 / 60 s / 2 / 5 min with "≈ bitrateMbps × bufferSecs / 8 MB of RAM", and "Confirm when a clip is saved".

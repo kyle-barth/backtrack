@@ -27,6 +27,8 @@ type Clip = {
   recordedAt: number;      // ms since epoch
   duration: number;        // seconds (float)
   sizeBytes: number;
+  modified: number;        // the file's modified time, ms since epoch. It changes when the clip is trimmed or restored; the UI adds it to
+                           // the video's address, so the player never shows the old file from its cache
   width: number; height: number; fps: number;
   videoKbps: number;
   audioTracks: { index: number; name: string; channels: number }[];
@@ -50,6 +52,17 @@ type Clip = {
 type ExportRecord = {
   path: string; sizeBytes: number; preset: string;  // "d20" | "d50" | "d500" | "orig" | "custom" | "lossless"; "d10" on exports from before Discord's free limit went to 20 MB
   width: number; height: number; fps: number; at: number /* ms epoch */;
+};
+
+type FullClip = {           // the full version of a trimmed clip, in the Trim bin
+  id: string;              // its own id, not the clip's
+  clipId: string;          // the trimmed clip's id
+  fileName: string; game: string; gameId: string; recordedAt: number;
+  width: number; height: number;
+  thumb: string | null;
+  duration: number; sizeBytes: number;   // of the full version
+  trimmedAt: number;       // ms since epoch
+  expiresAt: number | null; // deleted for good at this time: 24 hours after the last trim. null: not until its trim is finished or undone
 };
 
 type Settings = {
@@ -102,6 +115,10 @@ type ExportProgress = { stage: "analyse" | "encode" | "copy" | "finish"; percent
 | `export_clip` | `{ req: ExportRequest }` | `ExportResult` | Emits `export-progress` events while running. Rejects with `"cancelled"` if cancelled. One export at a time. |
 | `cancel_export` | none | none | |
 | `save_trimmed_copy` | `{ clipId, start, end }` | `{ path, sizeBytes }` | Lossless stream copy of every track. Cuts snap to the nearest earlier keyframe. |
+| `trim_clip` | `{ clipId, start, end }` | `Clip` | Replaces the clip's file with just the selection: a lossless copy of every track that opens on the In point. The full version moves to the Trim bin for 24 hours. Trimming a trimmed clip again keeps the first full version and starts its 24 hours again. If anything fails, the clip stays as it was. Runs in the same slot as an export, so it's refused while one runs. Emits `library-changed`. |
+| `list_bin` | none | `FullClip[]` | What's in the Trim bin, last trimmed first. |
+| `restore_full` | `{ ids: string[] }` | `{ restored: string[], failed: [{ id, error }] }` | Puts full versions (`FullClip.id`) back in place of their trimmed clips, or back on their own if the trimmed one is gone. Emits `library-changed`. |
+| `delete_full` | `{ ids: string[] }` | `{ deleted: string[], failed: [{ id, error }] }` | Deletes full versions for good before their time is up (the UI must confirm first). The trimmed clips stay. Emits `library-changed`. |
 | `copy_file` | `{ path }` | none | Puts the file on the Windows clipboard (CF_HDROP), so Ctrl+V in Discord attaches it. |
 | `reveal` | `{ path }` | none | Opens Explorer with the file selected. |
 | `open_path` | `{ path }` | none | Opens a folder or file with the default app. |
@@ -120,7 +137,7 @@ type ExportProgress = { stage: "analyse" | "encode" | "copy" | "finish"; percent
 
 | Event | Payload | When |
 |---|---|---|
-| `library-changed` | none | A clip folder changed (a new clip was saved, a clip was deleted, settings changed) or thumbnails finished generating. Call `list_clips` again. |
+| `library-changed` | none | A clip folder changed (a new clip was saved, a clip was deleted, settings changed), thumbnails finished generating, or a full clip in the Trim bin ran out. Call `list_clips` and `list_bin` again. |
 | `export-progress` | `ExportProgress` | During `export_clip`. |
 
 ## Export maths (the backend mirrors the UI's `estimate()`)

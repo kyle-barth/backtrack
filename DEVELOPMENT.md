@@ -26,6 +26,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `src-tauri/src/main.rs` | Tauri setup, commands, folder watcher, thumbnail worker |
 | `src-tauri/src/library.rs` | Folder scan, cached ffprobe, GG metadata, favourites / edits / export history |
 | `src-tauri/src/export.rs` | Discord size maths, exact copies (cut on a keyframe, marked to open on the In point), two-pass x264, audio mixing, progress, cancel, lossless trim |
+| `src-tauri/src/trim_bin.rs` | Trimming a clip in place, and the Trim bin that keeps full versions for 24 hours |
 | `src-tauri/src/media.rs` | Waveforms, per-track preview audio, keyframe index (with sizes), generated thumbnails |
 | `src-tauri/src/sys.rs` | Copying a file to the clipboard, Explorer, Discord, Recycle Bin |
 | `src-tauri/src/recorder.rs` | Replay buffer: the FFmpeg capture/encode pipeline, the in-RAM ring of keyframe chunks, saving clips |
@@ -98,6 +99,10 @@ The frame-rate tests cover a monitor with a frame counter that changes on every 
 
 After a graphics driver crash the recorder gets itself going again: `gpu.rs` notices the reset (a small Direct3D device of Backtrack's own reports itself lost) and stops the recorder's ffmpeg, which may otherwise hang, still "recording". `recorder.rs` then restarts it with longer and longer waits (about four minutes in all) before it gives up and the app offers Restart Backtrack. To try it, with no game open, run `dxcap -forcetdr` in an administrator PowerShell (DXCap comes with Windows' optional Graphics Tools). The screen goes black for a moment, and the corner pop-up says "Graphics driver reset", then "Replay buffer back on". The page's restarting and failed states can be seen without a GPU: `index.html?mock=driverreset` and `?mock=driverfail`.
 
+`trim_bin/tests.rs` trims, restores and expires generated clips in a temp folder with the real ffmpeg, and starts again after a power cut at each step. Whatever happens, the full version has to survive until its 24 hours are up or it's deleted by hand.
+
+To run a debug build on its own data instead of your library, set `BACKTRACK_HOME` to an empty folder: settings, the store, the caches and the log all go there. Release builds ignore it.
+
 To drive a running app from a script, start it with `$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'`. Then use `tools/cdp.ps1 -Eval "<js>"` or `-Shot out.png`.
 
 ## Releasing
@@ -122,4 +127,5 @@ A version with a suffix, such as `0.2.0-beta.1`, is published as a pre-release.
 - Settings, favourites, edits, export history and the log: `%APPDATA%\Backtrack\`
 - Cache (probe index, generated thumbnails, preview audio): `%LOCALAPPDATA%\Backtrack\`
 - Recordings: `Videos\Backtrack\Clips`
+- Full versions of trimmed clips: a `Backtrack Trim bin` folder next to the clip, there only while it has something in it. Its list is `trim-bin.json` in `%APPDATA%\Backtrack\`
 - Exports: `Videos\Backtrack\Exports` (changeable in Settings)

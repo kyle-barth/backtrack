@@ -35,7 +35,7 @@ function fitTip(el){
 document.addEventListener('mouseover',e=>{const el=e.target.closest&&e.target.closest('[data-tip]');if(el&&!el.contains(e.relatedTarget))fitTip(el);},true);
 
 /* ================================================================== STATE */
-const S={settings:null,clips:[],byId:{},games:[],G:{},loaded:false,loadError:null,version:''};
+const S={settings:null,clips:[],byId:{},games:[],G:{},bin:[],loaded:false,loadError:null,version:''};
 const NEW_MS=30*60000;                                  // "New" = recorded in the last 30 minutes
 const isNewClip=c=>{const d=Date.now()-c.recordedAt;return d>-120000&&d<NEW_MS;};
 const isShared=c=>!!(c.exports&&c.exports.some(e=>e.preset!=='lossless')); // a lossless trimmed copy isn't a Discord share
@@ -133,12 +133,12 @@ document.addEventListener('error',e=>{
 
 /* ================================================================== TOAST + POPOVER + CONFIRM */
 let toastT=0;
-/* action = {label, kbd, icon, fn, ms}: e.g. Undo after a one-click trim. Toasts with an action stay longer and take clicks. */
+/* action = {label, kbd, icon, fn, ms}: e.g. Undo after a one-click selection. Toasts with an action stay longer and take clicks. */
 function toast(msg,icon='check-c',action){
   const t=$('#toast'),a=$('#toastAct'),undo=!!(action&&action.undo);if(!undo)pauseUndo();$('use',t).setAttribute('href','#i-'+icon);const m=$('#toastMsg');m.textContent=msg;m.title=msg;
   if(action){a.hidden=false;a.innerHTML=`${ic(action.icon||'undo','xs')}${esc(action.label)}${action.kbd?`<kbd>${action.kbd}</kbd>`:''}`;a.onclick=()=>{t.classList.remove('show');action.fn();if(!undo)setTimeout(showUndo,300);};}
   else{a.hidden=true;a.onclick=null;}
-  t.classList.toggle('has-act',!!action);t.classList.toggle('is-undo',undo);t.classList.add('show');clearTimeout(toastT);
+  t.classList.toggle('has-act',!!action);t.classList.toggle('is-undo',undo);t.classList.toggle('is-sel',!!(action&&action.sel));t.classList.add('show');clearTimeout(toastT);
   // when another toast ends while a library Undo is still live, the Undo comes back for the time it has left
   toastT=setTimeout(()=>{t.classList.remove('show');if(!undo)setTimeout(showUndo,300);},action?(action.ms||6000):icon==='alert'?4500:2400);
 }
@@ -146,13 +146,13 @@ function fail(what,e){const m=errMsg(e);BT.log('error',`${what}: ${m}`);toast(`$
 /* library Undo (a move to the Recycle Bin, a bulk ★): 6 s of visible Undo. Another toast or a dialog can cover its toast; its
    clock pauses while it's covered, Ctrl+Z keeps working meanwhile, and the toast comes back afterwards with the time it had left. */
 let libUndo=null;
-function undoToast(msg,icon,fn,label){libUndo={fn,msg,icon,label:label||'Undo',until:Date.now()+6000,pausedAt:0};showUndo();}
+function undoToast(msg,icon,fn,label,trim){libUndo={fn,msg,icon,trim,label:label||'Undo',until:Date.now()+6000,pausedAt:0};showUndo();}   // trim: the clip a trim's Undo is for
 function pauseUndo(){const t=$('#toast');if(libUndo&&!libUndo.pausedAt&&t.classList.contains('show')&&t.classList.contains('is-undo'))libUndo.pausedAt=Date.now();}
 function resumeUndo(u){if(u&&u.pausedAt){u.until+=Date.now()-u.pausedAt;u.pausedAt=0;}}
 function showUndo(){
-  const u=libUndo;if(!u||!$('#confirmLayer').hidden)return;   // a dialog is up: it comes back when the dialog closes
+  const u=libUndo;if(!u||!$('#confirmLayer').hidden||!$('#modalLayer').hidden)return;   // a dialog is up: it comes back when the dialog closes
   resumeUndo(u);const left=u.until-Date.now();if(left<800){libUndo=null;return;}
-  toast(u.msg,u.icon,{label:u.label,kbd:cur()==='library'?'Ctrl Z':'',icon:'undo',undo:true,ms:left,fn:()=>{if(libUndo===u)libUndo=null;u.fn();}});
+  toast(u.msg,u.icon,{label:u.label,kbd:cur()==='library'||(u.trim&&cur()==='editor'&&ed.clip&&ed.clip.id===u.trim)?'Ctrl Z':'',icon:'undo',undo:true,ms:left,fn:()=>{if(libUndo===u)libUndo=null;u.fn();}});
 }
 function runUndo(){
   const u=libUndo;libUndo=null;resumeUndo(u);if(!u||Date.now()>u.until)return false;
@@ -178,7 +178,7 @@ function openPop(anchor,items,onPick,align='left',at,o={}){
   return p;
 }
 /* editor shortcuts live behind ? instead of a permanent hint strip */
-const KEYS=[[['Space'],'Play / pause'],[['I'],['O'],'Set In / Out at the playhead'],[['←'],['→'],'Prev / next frame · Shift: 1 s'],[['Home'],['End'],'Jump to In / Out'],[['L'],'Loop the selection'],[['M'],'Mark a moment'],[['Del'],'Remove the marker at the playhead'],[['Ctrl','Z'],'Undo trim change · Ctrl+Y redo'],[['+'],['−'],'Zoom timeline · or Ctrl+wheel'],[['F'],'Full-screen preview'],[['E'],'Export for Discord'],[['Shift','E'],'Export options'],[['Alt','←'],'Back to the library']];
+const KEYS=[[['Space'],'Play / pause'],[['I'],['O'],'Set In / Out at the playhead'],[['←'],['→'],'Prev / next frame · Shift: 1 s'],[['Home'],['End'],'Jump to In / Out'],[['L'],'Loop the selection'],[['M'],'Mark a moment'],[['Del'],'Remove the marker at the playhead'],[['Ctrl','Z'],'Undo · Ctrl+Y redo'],[['+'],['−'],'Zoom timeline · or Ctrl+wheel'],[['F'],'Full-screen preview'],[['E'],'Export for Discord'],[['Shift','E'],'Export options'],[['Alt','←'],'Back to the library']];
 function openKeys(anchor){
   if(popEl&&popEl.classList.contains('shortcuts')){closePop();return;}
   closePop();const p=document.createElement('div');p.className='pop shortcuts';p.setAttribute('role','dialog');p.setAttribute('aria-label','Keyboard shortcuts');
@@ -253,21 +253,22 @@ function renderSide(){
   const af=document.activeElement,fk=af&&af.closest&&af.closest('.side [data-f]')?af.dataset.f:null;
   const favN=S.clips.filter(c=>c.fav).length,shN=S.clips.filter(isShared).length,ready=S.loaded&&!S.loadError;
   const top=[['all','clips','All clips',S.clips.length],['fav','star','Favourites',favN],['shared','chat','Shared to Discord',shN]];
+  if(S.bin.length)top.push(['bin','scissors','Trim bin',S.bin.length]);
   $('#sideTop').innerHTML=top.map(([id,icn,l,n])=>`<button class="side-item${lib.filter===id?' on':''}" data-f="${id}">${ic(icn)}<span class="nm">${l}</span><span class="n">${ready?n:''}</span></button>`).join('');
   $('#sideGames').innerHTML=S.games.length?S.games.map(g=>`<button class="side-item${lib.filter===g.id?' on':''}" data-f="${esc(g.id)}" title="${esc(g.name)}">${gameIcon(g,'gi')}<span class="nm">${esc(g.name)}</span><span class="sel-n" data-seln="${esc(g.id)}"></span><span class="n">${g.count}</span></button>`).join('')
     :`<div class="side-empty">${ready?'No games yet':S.loaded?'':'Loading…'}</div>`;
   renderBufCard();markSide();
   const fb=fk&&$(`.side [data-f="${CSS.escape(fk)}"]`);if(fb)fb.focus({preventScroll:true});
 }
-/* The part kept by a trim in the editor (saved In/Out), or null when the whole clip is in. */
+/* The part selected in the editor (saved In/Out), or null when the whole clip is in. */
 function trimOf(c){
   const e=c.edits;if(!e||!(e.outT-e.inT>=.5)||e.outT-e.inT>=c.duration-.05)return null;
   const a=clamp(e.inT,0,c.duration),b=clamp(e.outT,a,c.duration);return {a,b,len:b-a};
 }
-// duration badge on a thumbnail: the trimmed length (with scissors) once a clip is trimmed
+// duration badge on a thumbnail: "0:24 of 0:58" once part of the clip is selected
 function durHTML(c,style=''){
   const t=trimOf(c),st=style?` style="${style}"`:'';
-  return t?`<span class="dur trim"${st} data-tip="Trimmed to ${fmtLen(t.a)} – ${fmtLen(t.b)} of ${fmtLen(c.duration)}" data-tip-pos="b">${ic('scissors','xs')}${fmtLen(t.len)}</span>`
+  return t?`<span class="dur"${st} data-tip="Selected ${fmtLen(t.a)} – ${fmtLen(t.b)} of ${fmtLen(c.duration)}" data-tip-pos="b">${fmtLen(t.len)} of ${fmtLen(c.duration)}</span>`
     :`<span class="dur"${st}>${fmtLen(c.duration)}</span>`;
 }
 function cardHTML(c,opt={}){
@@ -292,7 +293,7 @@ function moreTile(g,shown){
   return `<article class="card more-tile" data-more="${esc(g.id)}" tabindex="0"><div class="thumb">${thumbHTML(c.thumb,{clip:c})}<div class="more-in"><b>+${left}</b><span>more ${esc(g.name)} clips</span><em class="more-sel"></em></div></div>
     <div class="card-body"><div class="card-text"><div class="card-title">View all ${g.count}</div><div class="card-meta">${fmtTotal(g.bytes)} in total</div></div></div></article>`;
 }
-/* Quick send exports a planned part of the clip (UX review r2 #3): inside the saved In/Out if the clip was trimmed,
+/* Quick send exports a planned part of the clip (UX review r2 #3): inside the saved In/Out if part of it is selected,
    else the whole clip; markers first, then the ending. It never changes the clip's saved edits. */
 function quickPlan(c){
   const e=c.edits;let a=0,b=c.duration;
@@ -319,8 +320,8 @@ function heroHTML(){
     <div class="hero-info">
       <div class="eyebrow" id="heroEyebrow" data-ts="${c.recordedAt}" data-fresh="${fresh?1:0}"><span class="dot"></span>${fresh?'Just saved':'Newest clip'} · ${ago(c.recordedAt)}</div>
       <h2>${esc(c.game)} — ${whenLabel(d)}</h2>
-      <div class="hero-meta"><span>${trimOf(c)?`${ic('scissors','xs')}${fmtLen(trimOf(c).len)} trimmed <em class="of">of ${fmtLen(c.duration)}</em>`:`${ic('clock','xs')}${fmtLen(c.duration)}`}</span><span>${ic('video','xs')}${qualLbl(c)}</span><span>${ic('drive','xs')}${fmtMB(MBof(c.sizeBytes))}</span><span>${ic('wave','xs')}${n} audio track${n===1?'':'s'}</span></div>
-      <div class="hero-actions"><button class="btn primary lg" data-open="${esc(c.id)}">${ic('scissors')}Trim &amp; export</button><button class="btn lg two" data-send="${esc(c.id)}" data-tip="Exports ${range} (${planWhy(qp)}) for Discord right away" data-tip-pos="b">${ic('bolt')}<span class="tl" id="heroSend">${heroSendHTML(c)}</span></button><button class="btn lg sq" data-folder="${esc(c.id)}" data-tip="Show in folder" data-tip-pos="b" aria-label="Show in folder">${ic('folder')}</button></div>
+      <div class="hero-meta"><span>${ic('clock','xs')}${trimOf(c)?`${fmtLen(trimOf(c).len)} selected <em class="of">of ${fmtLen(c.duration)}</em>`:fmtLen(c.duration)}</span><span>${ic('video','xs')}${qualLbl(c)}</span><span>${ic('drive','xs')}${fmtMB(MBof(c.sizeBytes))}</span><span>${ic('wave','xs')}${n} audio track${n===1?'':'s'}</span></div>
+      <div class="hero-actions"><button class="btn primary lg" data-open="${esc(c.id)}">${ic('pencil')}Edit &amp; export</button><button class="btn lg two" data-send="${esc(c.id)}" data-tip="Exports ${range} (${planWhy(qp)}) for Discord right away" data-tip-pos="b">${ic('bolt')}<span class="tl" id="heroSend">${heroSendHTML(c)}</span></button><button class="btn lg sq" data-folder="${esc(c.id)}" data-tip="Show in folder" data-tip-pos="b" aria-label="Show in folder">${ic('folder')}</button></div>
     </div>
     <div class="hero-session">${sess.length?`<div class="cap" style="color:var(--text-3)">Recent</div>`+sess.map(s=>{
       const sub=[s.gameId!==c.gameId?esc(s.game):'',fmtMB(MBof(s.sizeBytes)),isShared(s)?'shared':''].filter(Boolean).join(' · ');
@@ -394,7 +395,7 @@ function renderLibrary(keepScroll){
   for(const id of sel.pending)if(S.byId[id]){sel.ids.add(id);sel.pending.delete(id);}   // back from the Recycle Bin (Undo)
   if(S.clips.length)lib.emptied=null;
   // a game view whose last clip just went (or a review of a selection that's now empty): back to All clips, from the top
-  if(S.loaded&&(lib.filter==='sel'?!selOn():!['all','fav','shared'].includes(lib.filter)&&!S.G[lib.filter])){
+  if(S.loaded&&(lib.filter==='sel'?!selOn():!['all','fav','shared'].includes(lib.filter)&&!S.G[lib.filter]&&!(lib.filter==='bin'&&S.bin.length))){
     // an emptied Review goes back to where its "‹" pointed when that view still exists
     const p=lib.filter==='sel'&&lib.prev,ok=p&&(['all','fav','shared'].includes(p.filter)||S.G[p.filter]);
     lib.filter=ok?p.filter:'all';lib.q=ok?p.q:'';$('#search').value=lib.q;if(lib.filter!=='sel')lib.prev=null;keepScroll=false;$('#libScroll').scrollTop=0;}
@@ -405,11 +406,19 @@ function renderLibrary(keepScroll){
   // keep what you were looking at in place, not just the pixel offset: the first card at the top that's still here after the change
   let anchors=null;
   if(keepScroll){const top=sc.getBoundingClientRect().top;anchors=[];for(const el of $$('#libScroll .card[data-clip]')){const b=el.getBoundingClientRect();if(b.bottom<=top+4)continue;anchors.push([el.dataset.clip,b.top-top]);if(anchors.length>=40)break;}}
+  $('.lib').classList.toggle('in-bin',binView());
   $('#sortLbl').textContent=SORTS[lib.sort][0];
   $$('#groupSeg button').forEach(b=>b.classList.toggle('on',b.dataset.g===lib.group));
   if(!S.loaded||!S.settings){tEl.innerHTML=`<div><h1>All clips</h1><div class="sub">Scanning your clip folders…</div></div>`;sc.innerHTML=loadingHTML();syncSel();return;}
   if(S.loadError){tEl.innerHTML=`<div><h1>All clips</h1><div class="sub">Couldn't load clips</div></div>`;
     sc.innerHTML=`<div class="empty"><div class="empty-ico">${ic('alert')}</div><b>Couldn't load your clips</b><p>${esc(S.loadError)}</p><button class="btn" id="retryLoad">${ic('reset','sm')}Try again</button></div>`;syncSel();return;}
+  if(binView()){
+    const k=aeLib&&['data-restore','data-binx'].find(x=>ae.hasAttribute(x)),v=k&&ae.getAttribute(k),i=k?$$(`#libScroll [${k}]`).indexOf(ae):0;
+    tEl.innerHTML=`<div><h1>Trim bin</h1><div class="sub">${nFull(S.bin.length)} · ${fmtTotal(selBytes(S.bin))} · deleted after 24 hours</div></div>`;
+    $('#binAll').hidden=S.bin.length<2;
+    sc.innerHTML=`<div class="grid">${S.bin.map(binHTML).join('')}</div>`;sc.scrollTop=st;syncSel();
+    if(k)focusBin(k,i,v);return;
+  }
   const banner=ffBanner();
   if(!S.clips.length){tEl.innerHTML=`<div><h1>All clips</h1><div class="sub">No clips${lib.emptied?'':' yet'}</div></div>`;sc.innerHTML=banner+(lib.emptied?emptiedHTML(lib.emptied):emptyHTML());syncSel();
     if(aeLib&&!ae.isConnected)focusLib();return;}
@@ -463,8 +472,8 @@ function renderLibrary(keepScroll){
   const fc=focusId&&$(`#libScroll .card[data-clip="${CSS.escape(focusId)}"]`);if(fc)fc.focus({preventScroll:true});
   else if(aeLib&&!ae.isConnected&&(document.activeElement===document.body||!document.activeElement))focusLib();
 }
-// keep "Just saved · 3 min ago" honest while the window stays open
-setInterval(()=>{const e=$('#heroEyebrow');if(!e||cur()!=='library')return;const ts=+e.dataset.ts;e.lastChild.textContent=`${e.dataset.fresh==='1'?'Just saved':'Newest clip'} · ${ago(ts)}`;},30000);
+// keep "Just saved · 3 min ago" and the bin's "3 h left" honest while the window stays open
+setInterval(()=>{$$('[data-left]').forEach(x=>x.textContent=leftLbl(+x.dataset.left));const e=$('#heroEyebrow');if(!e||cur()!=='library')return;const ts=+e.dataset.ts;e.lastChild.textContent=`${e.dataset.fresh==='1'?'Just saved':'Newest clip'} · ${ago(ts)}`;},30000);
 
 document.addEventListener('click',e=>{
   const gt=e.target.closest('[data-go]');if(gt){go(gt.dataset.go);return;}
@@ -472,6 +481,9 @@ document.addEventListener('click',e=>{
   if(e.target.closest('#retryLoad')){loadAll();return;}
   if(e.target.closest('#emptyUndo')){restoreMoved(lastMove);return;}
   const ck=e.target.closest('[data-sel]');if(ck){selClick(ck.dataset.sel,e);return;}
+  const rs=e.target.closest('[data-restore]');if(rs){restoreFull(binById(rs.dataset.restore));return;}
+  const bx=e.target.closest('[data-binx]');if(bx){deleteFull([binById(bx.dataset.binx)]);return;}
+  if(e.target.closest('#binAll')){deleteFull([...S.bin]);return;}
   const gs=e.target.closest('[data-grpsel]');if(gs){const ids=grpMap.get(gs.dataset.grpsel)||[];setSel(ids,!ids.every(id=>sel.ids.has(id)),true);return;}
   if(e.target.closest('[data-rvback]')){leaveReview();return;}
   const f=e.target.closest('[data-f]');if(f){lib.filter=f.dataset.f;lib.q='';$('#search').value='';$('#libScroll').scrollTop=0;renderLibrary();return;}
@@ -516,7 +528,7 @@ document.addEventListener('contextmenu',e=>{
   const qp=quickPlan(c);
   openPop(null,[
     ...(selOn()?[{k:'add',icon:'check',label:'Add to selection',right:'Ctrl+click'},{sep:true}]:[]),
-    {k:'open',icon:'scissors',label:'Trim & export'},
+    {k:'open',icon:'pencil',label:'Edit & export'},
     {k:'send',icon:'bolt',label:`Quick send · ${fmtSecs(qp.len)}`,sub:`${fmtLen(qp.inT)}–${fmtLen(qp.outT)} · ${planWhy(qp)}`},
     {k:'opts',icon:'upload',label:'Export options…'},
     {k:'fav',icon:c.fav?'star-f':'star',label:c.fav?'Remove from Favourites':'Add to Favourites'},
@@ -629,7 +641,8 @@ let liveT=0,liveN=0;
 function syncSel(){
   const on=selOn(),bar=$('#selBar');
   $('.lib').classList.toggle('selecting',on);markSel($('#libScroll'));markSide();
-  bar.classList.toggle('show',on&&S.loaded);bar.inert=!on;
+  const bar1=on&&!binView();   // the selection waits while you're in the Trim bin
+  bar.classList.toggle('show',bar1&&S.loaded);bar.inert=!bar1;
   if(lib.filter==='sel'){   // Review's header follows the selection as you untick things
     const sv=viewClips(),still=sv.filter(c=>sel.ids.has(c.id)),s=$('#libTitle .sub');
     if(s)s.textContent=still.length===sv.length?`${nClips(sv.length)} · ${fmtTotal(selBytes(sv))} · ${new Set(sv.map(c=>c.gameId)).size} game${new Set(sv.map(c=>c.gameId)).size===1?'':'s'}`:`${still.length} of ${sv.length} still selected · ${fmtTotal(selBytes(still))}`;
@@ -786,7 +799,7 @@ function trashText(cs,st,total){
     st.favN&&st.mixed?`<div class="cf-note fav">${ic('star-f','xs')}<span>${st.favN===1?'1 is a favourite':`${st.favN} are favourites`}</span><button class="cf-keep" id="cfKeepFav" role="checkbox" aria-checked="${st.keepFav}"><i class="cbx"></i>Keep ${st.favN===1?'it':'them'}</button></div>`
       :favs?`<div class="cf-note fav">${ic('star-f','xs')}<span>${n===1?'It’s a favourite':`All ${n} are favourites`}</span></div>`:'',
     shared&&n>1?`<div class="cf-note">${ic('chat','xs')}<span>${shared===n?`All ${n} were`:shared===1?'1 was':`${shared} were`} shared to Discord. ${shared===1?'Its':'Their'} exports are kept.</span></div>`:'',
-    openEd?`<div class="cf-note">${ic('scissors','xs')}<span>${n===1?'It’s the clip that’s open in the editor.':'Includes the clip that’s open in the editor.'}</span></div>`:'',
+    openEd?`<div class="cf-note">${ic('pencil','xs')}<span>${n===1?'It’s the clip that’s open in the editor.':'Includes the clip that’s open in the editor.'}</span></div>`:'',
     out?`<div class="cf-note warn">${ic('alert','xs')}<span>${out===n?(n===1?'It isn’t':'None of them are'):`${out} of them aren’t`} in the view you’re looking at.</span><button class="cf-link" data-cfreview>Review</button></div>`:'',
     chk.ok?'':binWarn(chk,n,p),
   ].join('');
@@ -903,11 +916,95 @@ async function restoreMoved(mv){
   finally{mv.busy=false;}
 }
 
+/* ================================================================== TRIM + TRIM BIN
+   Trim leaves the open clip as just its selection; its full version waits in the Trim bin for 24 hours, then the backend
+   deletes it. One full version per clip, however often it's trimmed. */
+const binView=()=>lib.filter==='bin'&&!lib.q.trim();
+const binById=id=>S.bin.find(b=>b.id===id)||null,fullOf=clipId=>S.bin.find(b=>b.clipId===clipId)||null;
+const nFull=n=>`${n} full clip${n===1?'':'s'}`;
+function setBin(list){S.bin=(list||[]).filter(b=>b.expiresAt==null||b.expiresAt>Date.now()).sort((a,b)=>b.trimmedAt-a.trimmedAt);}
+const loadBin=()=>BT.listBin().then(setBin,e=>BT.log('warn','list_bin failed: '+errMsg(e)));
+function leftLbl(ts){const m=Math.max(1,Math.ceil((ts-Date.now())/60000));return m>=60?`${Math.floor(m/60)} h left`:`${m} min left`;}   // rounded down, never more than there is
+function binHTML(b){
+  const l=esc(clipLbl(b));
+  return `<article class="bin-card"><div class="thumb">${thumbHTML(b.thumb,{clip:b})}${b.expiresAt==null?'':`<span class="dur left" data-left="${b.expiresAt}">${leftLbl(b.expiresAt)}</span>`}<span class="dur">${fmtLen(b.duration)}</span></div>
+    <div class="card-body"><div class="card-text"><div class="card-title" title="${esc(b.game)}">${esc(b.game)}</div><div class="card-meta">${whenLabel(new Date(b.recordedAt))}</div></div>
+      <button class="btn sm" data-restore="${esc(b.id)}" aria-label="Restore ${l}">Restore</button><button class="icon-btn" data-binx="${esc(b.id)}" data-tip="Delete permanently" data-tip-pos="b" aria-label="Delete permanently: ${l}">${ic('trash','sm')}</button></div></article>`;
+}
+// keyboard focus stays on the same button (v), or goes to the one that took its place; out of an emptied bin, to the library
+function focusBin(k,i,v){
+  const l=$$(`#libScroll [${k}]`),el=l.find(x=>x.getAttribute(k)===v)||l[Math.min(i,l.length-1)];
+  if(el)el.focus({preventScroll:true});else focusLib();
+}
+const dropWaves=id=>{for(const k of [...waveCache.keys()])if(k.startsWith(id+':'))waveCache.delete(k);};   // the file is another length now
+/* the same clip at another length: its waveforms are read again, the export size you picked stays */
+function reopenClip(c){
+  const {preset,customMB}=ed;dropWaves(c.id);
+  openClip(c);Object.assign(ed,{preset,customMB});
+}
+/* Save trimmed copy and a cancelled export hold on to the clip's file for a moment: a trim or a restore waits for them. */
+let copyJob=null;
+/* Clips whose file is being swapped, until the window has the new one. The times on screen are the old file's, so until then
+   nothing done in the editor is saved for the clip and nothing exports it. */
+const swapping=new Set();
+const fileFree=()=>Promise.all([copyJob,exp.inflight]);
+/* The confirm sits over the preview. The timeline stays lit below it, whole, and shows in red what goes. */
+async function trimClip(){
+  const c=ed.clip;if(!c||$('#trimBtn').getAttribute('aria-disabled')==='true')return;
+  const a=r3(ed.inT),b=r3(ed.outT),zoom=ed.zoom,x=els.scroll.scrollLeft,again=!!fullOf(c.id);
+  const lit=on=>document.body.classList.toggle('trimming',on);
+  pause();hideGhost();setZoom(1);
+  $('#confirmLayer').style.setProperty('--tl-h',$('#timeline').offsetHeight+'px');lit(true);
+  if(!await confirmBox({icon:'scissors',title:`Trim this clip to ${(b-a).toFixed(1)} s?`,ok:'Trim clip',keep:true,
+    html:'<p>Everything outside the selection is deleted. You can restore the full clip from the Trim bin for 24 hours.</p>'})){
+    lit(false);setZoom(zoom);els.scroll.scrollLeft=x;return;}
+  cfBusy('Trimming…');
+  let n;
+  try{const saved=flushSave();swapping.add(c.id);await saved;await fileFree();unloadMedia();n=await BT.trimClip(c.id,a,b);}   // the preview lets go of the file first
+  catch(e){swapping.delete(c.id);lit(false);closeConfirm(false,true);loadMedia(ed.clip,ed.gen);fail("Couldn't trim the clip",e);return;}
+  await loadBin();
+  const t=ed.t-a;setClips(S.clips.map(o=>o.id===c.id?n:o));reopenClip(n);ed.trimmed=true;seek(clamp(t,0,n.duration));swapping.delete(c.id);renderSide();
+  lit(false);closeConfirm(true,true);
+  undoToast(`Trimmed to ${n.duration.toFixed(1)} s`,'scissors',()=>restoreFull(fullOf(c.id)),again?'Restore full clip':'Undo',c.id);
+}
+$('#trimBtn').addEventListener('click',trimClip);
+/* from the bin, or straight after a trim (Undo, Ctrl+Z in the editor): the full clip is back, with the selection still set */
+async function restoreFull(b){
+  if(!b||b.busy)return;b.busy=true;
+  if(libUndo&&(libUndo.trim===b.clipId||!S.byId[b.clipId]))libUndo=null;   // or the trimmed clip went to the Recycle Bin: undoing that would clash
+  const shown=()=>!!ed.clip&&ed.clip.id===b.clipId,open=shown(),af=document.activeElement,i=$$('#libScroll [data-restore]').indexOf(af);
+  try{
+    const saved=flushSave();swapping.add(b.clipId);if(open)pause();
+    await saved;await fileFree();if(open)unloadMedia();
+    const r=await BT.restoreFull([b.id]);if(r.failed.length)throw r.failed[0].error;
+  }catch(e){b.busy=false;swapping.delete(b.clipId);if(shown()){loadMedia(ed.clip,ed.gen);scheduleSave();}fail("Couldn't restore the full clip",e);return;}
+  const [list]=await Promise.all([BT.listClips().catch(()=>null),loadBin()]);if(list)setClips(list);
+  dropWaves(b.clipId);
+  const c=S.byId[b.clipId],inEd=list&&shown()&&cur()==='editor'&&c;
+  if(inEd)reopenClip(c);else if(shown())closeClip();
+  swapping.delete(b.clipId);
+  if(cur()==='library'){renderLibrary(true);if(i>=0)focusBin('data-restore',i);}else renderSide();
+  toast('Restored the full clip','undo',inEd||!c?null:{label:'Open',icon:'play',fn:()=>{if(S.byId[c.id]){openClip(S.byId[c.id]);go('editor');}}});
+}
+async function deleteFull(bs){
+  const n=bs.length,b=bs[0];if(!b)return;
+  const one=n===1,i=one?S.bin.indexOf(b):0,gone=bs.filter(x=>!S.byId[x.clipId]).length;   // gone: the full clip is the only one left
+  const kept=one?(gone?'Nothing else of this clip is left in your library.':'The trimmed clip is kept.'):gone?`${gone} of them ${gone===1?'is the only version':'are the only versions'} left.`:'Your trimmed clips are kept.';
+  if(!await confirmBox({perm:true,keep:true,title:one?'Delete the full clip permanently?':`Delete ${nFull(n)} permanently?`,sub:one?clipLbl(b):'',ok:'Delete permanently',
+    html:`<p>This frees ${fmtTotal(selBytes(bs))}. ${kept}</p>`}))return;
+  cfBusy('Deleting…');
+  let done=0,err=null;
+  try{const r=await BT.deleteFull(bs.map(x=>x.id));done=r.deleted.length;if(r.failed.length)err=r.failed[0].error;}catch(e){err=e;}
+  await loadBin();closeConfirm(true,true);renderLibrary(true);focusBin('data-binx',i);
+  if(err)fail(done?`Deleted ${done} of ${nFull(n)}`:`Couldn't delete the full clip${one?'':'s'}`,err);
+  else toast(`Deleted ${one?'the full clip':nFull(n)} permanently`,'trash');
+}
+
 /* ================================================================== EDITOR */
 const MIN_SEL=1;
 /* film: the thumbnail the preview poster and filmstrip use, picked when the clip opens. A trimmed clip's thumbnail
    is its first trimmed frame, so it changes as you trim; the editor keeps the one it opened with. */
-const ed={clip:null,dur:1,inT:0,outT:1,t:0,playing:false,loop:true,snap:true,zoom:1,canvas:'original',cropX:.5,cropY:.5,cropH:1,preset:'d20',customMB:25,speed:1,tracks:[],markers:[],audio:[],gen:0,film:''};
+const ed={clip:null,dur:1,inT:0,outT:1,t:0,playing:false,loop:true,snap:true,zoom:1,canvas:'original',cropX:.5,cropY:.5,cropH:1,preset:'d20',customMB:25,speed:1,tracks:[],markers:[],audio:[],gen:0,film:'',trimmed:false};   // trimmed: Ctrl+Z can still bring the full clip back
 const mixMem=new Map();   // per-clip volumes / mutes / canvas for this session (the contract has nowhere to save them)
 const tl={W:0,pps:1};
 const els={scroll:$('#tlScroll'),inner:$('#tlInner'),ruler:$('#ruler'),lanes:$('#lanes'),laneV:$('#laneV'),sel:$('#sel'),hIn:$('#hIn'),hOut:$('#hOut'),maskL:$('#maskL'),maskR:$('#maskR'),ph:$('#ph'),selLabel:$('#selLabel'),rulerSel:$('#rulerSel')};
@@ -1044,7 +1141,9 @@ function updateSel(changed=true){
   const iv=$('#inV'),ov=$('#outV');if(document.activeElement!==iv)iv.value=fmt(ed.inT);if(document.activeElement!==ov)ov.value=fmt(ed.outT);
   $('#selDur').textContent=d.toFixed(2)+' s';
   const full=ed.inT<=0.01&&ed.outT>=ed.dur-0.01;
-  $('#pvSel').innerHTML=full?`${ic('film','xs')}<span>Playing full clip · ${d.toFixed(1)} s</span>`:`${ic('loop','xs')}<span>Previewing selection · ${fmt(ed.inT,1)} – ${fmt(ed.outT,1)} · ${d.toFixed(1)} s</span>`;
+  // the pill next to In / Out: with a part selected it's the Trim button, with the whole clip in there's nothing to trim
+  const tb=$('#trimBtn');tb.setAttribute('aria-disabled',full);$('#selW').textContent=full?'Selection':'Trim to';
+  $('#pvSel').innerHTML=full?`${ic('film','xs')}<span>Playing whole clip · ${d.toFixed(1)} s</span>`:`${ic('loop','xs')}<span>Previewing selection · ${fmt(ed.inT,1)} – ${fmt(ed.outT,1)} · ${d.toFixed(1)} s</span>`;
   if(changed){updateEstimates();scheduleSave();}
 }
 
@@ -1053,11 +1152,11 @@ let saveT=0,savePending=null;
 function setSaved(state){
   const s=$('#savedInd'),u=$('use',s),t=$('#savedTxt');
   s.classList.toggle('busy',state==='busy');s.style.color=state==='err'?'var(--bad)':'';
-  const [icon,txt]={busy:['replay','Saving edits…'],err:['alert','Couldn’t save edits'],none:['check-c','Full clip · not trimmed'],ok:['check-c','Edits saved']}[state];
+  const [icon,txt]={busy:['replay','Saving edits…'],err:['alert','Couldn’t save edits'],none:['check-c','No edits yet'],ok:['check-c','Edits saved']}[state];
   u.setAttribute('href','#i-'+icon);t.textContent=txt;$('svg',s).style.color=state==='none'?'var(--text-3)':state==='err'?'var(--bad)':'';
 }
 function scheduleSave(){
-  if(!ed.clip)return;const c=ed.clip;
+  if(!ed.clip||swapping.has(ed.clip.id))return;const c=ed.clip;
   const edits={inT:r3(ed.inT),outT:r3(ed.outT),markers:ed.markers.map(r3),canvas:ed.canvas,cropX:r3(ed.cropX),cropY:r3(ed.cropY),cropH:r3(ed.cropH)};
   c.edits=edits;savePending={clipId:c.id,edits};setSaved('busy');
   clearTimeout(saveT);saveT=setTimeout(flushSave,400);
@@ -1073,9 +1172,15 @@ const trimState=()=>({inT:ed.inT,outT:ed.outT});
 const sameTrim=(a,b)=>Math.abs(a.inT-b.inT)<.004&&Math.abs(a.outT-b.outT)<.004;
 function pushUndo(prev){if(sameTrim(prev,trimState()))return;hist.u.push(prev);if(hist.u.length>60)hist.u.shift();hist.r.length=0;}
 function restoreTrim(s){ed.inT=s.inT;ed.outT=s.outT;updateSel();if(ed.t<ed.inT||ed.t>ed.outT)seek(ed.inT);}
-function undoTrim(){if(!hist.u.length){toast('Nothing to undo','info');return;}hist.r.push(trimState());restoreTrim(hist.u.pop());toast(`Undone · selection is ${fmt(ed.inT,1)} – ${fmt(ed.outT,1)}`,'undo');}
+function undoTrim(){
+  if(!hist.u.length){   // straight after a trim, or while its Undo is up, the full clip comes back; later it's offered
+    const f=cur()==='editor'&&fullOf(ed.clip.id);
+    if(f&&(ed.trimmed||libUndo&&libUndo.trim===f.clipId&&(libUndo.pausedAt||Date.now()<libUndo.until))){restoreFull(f);return;}
+    toast('Nothing to undo','info',f?{label:'Restore full clip',fn:()=>restoreFull(fullOf(f.clipId))}:null);return;
+  }
+  hist.r.push(trimState());restoreTrim(hist.u.pop());toast(`Undone · selection is ${fmt(ed.inT,1)} – ${fmt(ed.outT,1)}`,'undo');}
 function redoTrim(){if(!hist.r.length){toast('Nothing to redo','info');return;}hist.u.push(trimState());restoreTrim(hist.r.pop());toast(`Redone · selection is ${fmt(ed.inT,1)} – ${fmt(ed.outT,1)}`,'replay');}
-const UNDO={label:'Undo',kbd:'Ctrl Z',fn:()=>undoTrim()};
+const UNDO={sel:true,label:'Undo',kbd:'Ctrl Z',fn:()=>undoTrim()};
 
 /* ---------- markers: from clip.edits.markers (GG's in-game marks, or M here); snap targets; saved with the edits */
 function renderMarkers(){
@@ -1085,7 +1190,7 @@ function renderMarkers(){
 function addMarker(){
   const t=Math.round(ed.t*100)/100;
   if(ed.markers.some(m=>Math.abs(m-t)<.25)){toast('There’s already a marker here','flag');return;}
-  ed.markers.push(t);ed.markers.sort((a,b)=>a-b);renderMarkers();scheduleSave();toast('Marked '+fmt(t)+' · trims snap to it','flag');
+  ed.markers.push(t);ed.markers.sort((a,b)=>a-b);renderMarkers();scheduleSave();toast('Marked '+fmt(t)+' · In and Out snap to it','flag');
 }
 function removeMarker(){
   const tol=Math.max(.25,8/tl.pps);let bi=-1,bd=tol;
@@ -1149,7 +1254,7 @@ function releaseAudio(){ed.audio.forEach(a=>{a.el.pause();a.el.removeAttribute('
 function unloadMedia(){vOK=false;vFailed=false;resetSeeks();vid.pause();vid.removeAttribute('src');try{vid.load();}catch(_){}$('#preview').classList.remove('has-video');releaseAudio();}
 function loadMedia(c,gen){
   unloadMedia();$('#pvNote').hidden=true;
-  const src=BT.src(c.path);
+  const src=BT.src(c.path,c.modified);
   if(src){vid.src=src;vid.playbackRate=ed.speed;vid.load();}
   loadKeys(c).then(k=>{if(gen!==ed.gen)return;if(src)vsk.keys=k.times;updateEstimates();},
     err=>BT.log('warn',`get_keyframes(${c.id}) failed: scrubbing seeks exact frames only, and sizes are guessed from the average bitrate: ${errMsg(err)}`));
@@ -1311,7 +1416,7 @@ function commitTime(which,inp){
   inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();commitTime(w,inp);inp.blur();}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();inp.value=fmt(w==='in'?ed.inT:ed.outT);inp.blur();}else if(e.key==='Tab'){commitTime(w,inp);}});
   inp.addEventListener('blur',()=>{if(ed.clip&&inp.value!==fmt(w==='in'?ed.inT:ed.outT))commitTime(w,inp);});
 });
-$('#resetTrim').addEventListener('click',()=>{const b=trimState();ed.inT=0;ed.outT=ed.dur;pushUndo(b);updateSel();toast('Selected the full clip','scissors',UNDO);});
+$('#resetTrim').addEventListener('click',()=>{const b=trimState();ed.inT=0;ed.outT=ed.dur;pushUndo(b);updateSel();toast('Selected the whole clip','check-c',UNDO);});
 
 /* ---------- canvas + crop: saved with the clip's edits (so its thumbnails show the same frame) and sent with the
    export request. Original, 16:9 crop (for clips wider than that, like ultrawide ones) or Vertical (a 9:16 crop). */
@@ -1416,15 +1521,18 @@ $$('[data-rail]').forEach(b=>b.addEventListener('click',()=>{insUser=true;setPan
 $('#railExport').addEventListener('click',()=>exportNow());
 // split button: main part exports right away with the current size; the chevron opens the full options dialog
 $('#exportBtn').addEventListener('click',()=>exportNow());
-$('#exportOpts').addEventListener('click',()=>go('export'));
+const restoring=()=>!!ed.clip&&swapping.has(ed.clip.id);   // the full clip is on its way back: nothing to export yet
+const exportOpts=()=>{if(!restoring())go('export');};
+$('#exportOpts').addEventListener('click',exportOpts);
 $('#saveCopy').addEventListener('click',async()=>{
   const b=$('#saveCopy'),c=ed.clip;if(!c||b.disabled)return;
   b.disabled=true;$('#saveCopyLbl').textContent='Saving trimmed copy…';
   try{
-    const r=await BT.saveTrimmedCopy(c.id,r3(ed.inT),r3(ed.outT));
+    const p=BT.saveTrimmedCopy(c.id,r3(ed.inT),r3(ed.outT));copyJob=p.catch(()=>{});
+    const r=await p;
     c.exports=[{path:r.path,sizeBytes:r.sizeBytes,preset:'lossless',width:c.width,height:c.height,fps:fpsR(c),at:Date.now()},...(c.exports||[])];
     if(ed.clip===c)renderActivity();
-    toast(`Saved a trimmed copy · ${fmtMB(MBof(r.sizeBytes))}`,'scissors',{label:'Show in folder',icon:'folder',fn:()=>BT.reveal(r.path).catch(e=>fail("Couldn't open the folder",e))});
+    toast(`Saved a trimmed copy · ${fmtMB(MBof(r.sizeBytes))}`,'copy',{label:'Show in folder',icon:'folder',fn:()=>BT.reveal(r.path).catch(e=>fail("Couldn't open the folder",e))});
   }catch(e){fail("Couldn't save a trimmed copy",e);}
   finally{b.disabled=false;$('#saveCopyLbl').textContent='Save trimmed copy';}
 });
@@ -1459,12 +1567,14 @@ function openClip(c){
   ed.zoom=1;ed.preset=S.settings.defaultPreset;ed.customMB=S.settings.customMb;
   ed.canvas=canvasOf(c);{const k=cropOf(c);ed.cropX=k.x;ed.cropY=k.y;ed.cropH=k.h;}
   ed.tracks=trackState(c,mem);
-  hist.u.length=0;hist.r.length=0;hideGhost();
+  hist.u.length=0;hist.r.length=0;ed.trimmed=false;hideGhost();
   setSaved(e?'ok':'none');
   ed.film=c.thumb||'';const pv=$('#pvImg'),tu=ed.film?BT.src(ed.film):'';
   if(tu){pv.src=tu;pv.hidden=false;$('#pvPh').hidden=true;}else{pv.removeAttribute('src');pv.hidden=true;$('#pvPh').hidden=false;}
   $('#preview').style.setProperty('--ar',c.width&&c.height?(c.width/c.height).toFixed(5):'');
   syncClipChrome();
+  // a selection's Undo is for the clip that was open; a library Undo stays, with the key hint that fits now
+  const ut=$('#toast');if(ut.matches('.show.is-undo,.show.is-sel')){ut.classList.remove('show');showUndo();}
   $('#tTot').textContent='of '+fmt(dur);
   loadMedia(c,ed.gen);
   buildTracks();setCanvas(ed.canvas);
@@ -1497,7 +1607,7 @@ const PRESET_LBL={d10:'Discord · 10 MB',d20:'Discord · 20 MB',d50:'Discord · 
 function renderActivity(){
   const ex=ed.clip.exports||[];
   $('#actSum').textContent=ex.length?`${ex.length} export${ex.length>1?'s':''} · last ${ago(ex[0].at)}`:'Not shared yet';
-  $('#actBody').innerHTML=ex.length?ex.slice(0,12).map((x,i)=>`<div class="act-item" data-reveal="${i}" title="Show ${esc(baseName(x.path))} in its folder"><span class="ai">${ic(x.preset==='lossless'?'scissors':'upload','sm')}</span><div><b>${esc(PRESET_LBL[x.preset]||x.preset)} · ${fmtMB(MBof(x.sizeBytes))}</b><span>${x.height}p${x.fps} · ${ago(x.at)}</span></div></div>`).join('')+(ex.length>12?`<div class="muted" style="font-size:12px;padding:4px 0">+${ex.length-12} older</div>`:'')
+  $('#actBody').innerHTML=ex.length?ex.slice(0,12).map((x,i)=>`<div class="act-item" data-reveal="${i}" title="Show ${esc(baseName(x.path))} in its folder"><span class="ai">${ic(x.preset==='lossless'?'copy':'upload','sm')}</span><div><b>${esc(PRESET_LBL[x.preset]||x.preset)} · ${fmtMB(MBof(x.sizeBytes))}</b><span>${x.height}p${x.fps} · ${ago(x.at)}</span></div></div>`).join('')+(ex.length>12?`<div class="muted" style="font-size:12px;padding:4px 0">+${ex.length-12} older</div>`:'')
     :`<div class="act-empty">${ic('share','sm')}<span>Exports of this clip show up here with their size and when you made them.</span></div>`;
 }
 $('#actBody').addEventListener('click',e=>{const it=e.target.closest('[data-reveal]');if(!it||!ed.clip)return;const x=ed.clip.exports[+it.dataset.reveal];if(x)BT.reveal(x.path).catch(err=>fail("Couldn't show the file",err));});
@@ -1585,9 +1695,9 @@ function advice(e){
     if(e.pid==='orig'&&e.size>DISCORD_FREE_MB)return {kind:'warn',icon:'alert',title:`${fmtMB(e.size)} is over Discord's free ${DISCORD_FREE_MB} MB limit`,text:`Fine with Nitro. To share without it, use the Discord · ${DISCORD_FREE_MB} MB preset.`,fix:{label:`Use ${DISCORD_FREE_MB} MB`,preset:'d20'}};
     return {kind:'ok',icon:'check-c',title:'No re-encode needed',text:`Your ${e.dur.toFixed(1)} s selection already fits, so the video is copied exactly (${tierLbl(e.res,e.fps)}) and the audio tracks are mixed into one.${e.vert||e.wide?' Original quality is an exact copy, so it stays in its original shape.':''}`};
   }
-  if(e.lv<=1){const t=Math.floor(e.thresholds[2].maxDur);return {kind:e.lv===0?'bad':'warn',icon:'alert',title:e.lv===0?`Too long for ${fmtNum(e.limit)} MB`:`This will look blurry (${tierLbl(e.res,e.fps)})`,text:`${e.dur.toFixed(1)} s only gets ${fmtK(Math.max(0,e.vk))} at ${fmtNum(e.limit)} MB.${t>=1?` Trim to ${t} s or less for 720p60.`:' Pick a bigger size limit.'}`,fix:t>=1?{label:`Trim to ${t} s`,trim:t}:null};}
+  if(e.lv<=1){const t=Math.floor(e.thresholds[2].maxDur);return {kind:e.lv===0?'bad':'warn',icon:'alert',title:e.lv===0?`Too long for ${fmtNum(e.limit)} MB`:`This will look blurry (${tierLbl(e.res,e.fps)})`,text:`${e.dur.toFixed(1)} s only gets ${fmtK(Math.max(0,e.vk))} at ${fmtNum(e.limit)} MB.${t>=1?` Select ${t} s or less for 720p60.`:' Pick a bigger size limit.'}`,fix:t>=1?{label:`Select ${t} s`,trim:t}:null};}
   const up=upgradeFor(e);
-  if(up)return {kind:'info',icon:'bolt',title:`Want ${tierLbl(up.res,up.fps)}?`,text:`Trim to ${up.s} s or less and it fits at ${tierLbl(up.res,up.fps)}.`,fix:{label:`Trim to ${up.s} s`,trim:up.s}};
+  if(up)return {kind:'info',icon:'bolt',title:`Want ${tierLbl(up.res,up.fps)}?`,text:`Select ${up.s} s or less and it fits at ${tierLbl(up.res,up.fps)}.`,fix:{label:`Select ${up.s} s`,trim:up.s}};
   return {kind:'ok',icon:'check-c',title:'Sharpest it can be at this length',text:`${tierLbl(e.res,e.fps)} at ${fmtK(e.vk)}. This will look sharp in Discord.`};
 }
 function fitState(e){
@@ -1598,7 +1708,7 @@ function fitState(e){
   return ['ok','check','Fits'];
 }
 function qbars(el,e){const k=e.lv<=1?(e.lv===0?'bad':'warn'):e.lv===2?'warn':'';el.className='qbars '+k;$$('i',el).forEach((b,i)=>b.classList.toggle('on',i<Math.max(1,e.lv)));}
-/* One-click "Trim to N s": shorten the selection around what matters instead of cutting from the end.
+/* One-click "Select N s": shorten the selection around what matters instead of cutting from the end.
    1. Markers inside the range: keep as many as possible and centre on them (ties go to the later group).
    2. No markers: centre on the playhead if it is inside the range.
    3. Otherwise keep the end (replay clips end just after the action).
@@ -1624,12 +1734,12 @@ function planWhy(p){
 function applyTrim(sec){
   const p=planTrim(sec),b=trimState();ed.inT=p.inT;ed.outT=p.outT;
   pushUndo(b);hideGhost();updateSel();if(ed.t<ed.inT||ed.t>ed.outT)seek(ed.inT);
-  toast(`Trimmed to ${p.len} s (${fmt(p.inT,1)} – ${fmt(p.outT,1)}), ${planWhy(p)}`,'scissors',UNDO);
+  toast(`Selected ${p.len} s (${fmt(p.inT,1)} – ${fmt(p.outT,1)}), ${planWhy(p)}`,'check-c',UNDO);
 }
 function showGhost(sec){
   if(!tl.W||cur()!=='editor')return;const p=planTrim(sec),g=$('#ghost');
   g.style.left=(p.inT*tl.pps)+'px';g.style.width=((p.outT-p.inT)*tl.pps)+'px';
-  $('#ghostLbl').innerHTML=`${ic('scissors','xs')}${p.len} s · ${fmt(p.inT,1)} – ${fmt(p.outT,1)} · ${planWhy(p)}`;g.hidden=false;
+  $('#ghostLbl').textContent=`${p.len} s · ${fmt(p.inT,1)} – ${fmt(p.outT,1)} · ${planWhy(p)}`;g.hidden=false;
 }
 function hideGhost(){const g=$('#ghost');if(g)g.hidden=true;}
 /* one-line version of advice() for the editor's Export card */
@@ -1641,7 +1751,7 @@ function tipFor(e){
     return {kind:'ok',icon:'check-c',html:`<b>No re-encode</b> · exact ${tierLbl(e.res,e.fps)} copy`};
   }
   if(e.lv<=1)return {kind:e.lv===0?'bad':'warn',icon:'alert',html:`<b>${e.lv===0?'Too long':'Low quality'}</b> · ${tierLbl(e.res,e.fps)}`,fix:a.fix};
-  if(a.fix&&a.fix.trim){const up=upgradeFor(e),more=Math.max(1,Math.ceil(e.dur-a.fix.trim));return {kind:'info',icon:'bolt',html:`Trim <b>${more} s</b> more for <b>${tierLbl(up.res,up.fps)}</b>`,fix:a.fix};}
+  if(a.fix&&a.fix.trim){const up=upgradeFor(e);return {kind:'info',icon:'bolt',html:`<b>${a.fix.trim} s</b> or less gets <b>${tierLbl(up.res,up.fps)}</b>`,fix:a.fix};}
   return {kind:'ok',icon:'check-c',html:`<b>Sharpest it can be</b> at this length`};
 }
 function updateEstimates(){
@@ -1695,7 +1805,7 @@ function renderModal(){
   qbars($('#mQ'),e);
   const lad=$('#ladder');
   if(e.mode==='copy'){
-    lad.innerHTML=`<div class="ladder-head"><span class="cap">How it's made</span></div><div class="copy-note">${ic('bolt')}<span>The selected ${e.dur.toFixed(1)} s of video are copied straight from the original file, not re-encoded, so it's fast and looks exactly like the recording. The audio tracks are mixed into one, because Discord only plays the first.</span></div>`;
+    lad.innerHTML=`<div class="ladder-head"><span class="cap">How it's made</span></div><div class="copy-note">${ic('bolt')}<span>The selected ${e.dur.toFixed(1)} s of video are copied straight from the clip, not re-encoded, so it's fast and looks exactly like the recording. The audio tracks are mixed into one, because Discord only plays the first.</span></div>`;
   } else {
     const th=e.thresholds,maxS=Math.max(th[4].maxDur*1.16,e.dur*1.08);
     const bounds=[0,...th.map(t=>Math.min(t.maxDur,maxS)),maxS];
@@ -1736,16 +1846,16 @@ function buildRequest(range){
 const reqEstimate=(req,encode)=>{const c=S.byId[req.clipId]||ed.clip;return estimate(req.preset,{encode,clip:c,start:req.start,dur:req.end-req.start,canvas:req.canvas,crop:{h:req.cropH},limit:req.limitMb});};
 /* export right away with the current size (split button, E, rail, library Quick send) */
 function exportNow(range){
-  if(!ed.clip)return;
+  if(!ed.clip||restoring())return;
   if(!range){
     // "Too long" never exports blind (UX review r2 #4): open the options with the fix focused instead
     const e=estimate();
-    if(e.mode==='encode'&&e.lv===0){go('export');nextFrame(()=>{const b=$('#fixBtn');if(b)b.focus();});toast(`Too long for ${fmtNum(e.limit)} MB · trim it or pick a bigger size first`,'alert');return;}
+    if(e.mode==='encode'&&e.lv===0){go('export');nextFrame(()=>{const b=$('#fixBtn');if(b)b.focus();});toast(`Too long for ${fmtNum(e.limit)} MB · select less or pick a bigger size first`,'alert');return;}
   }
   pause();exp.direct=true;$('#fname').value=defaultName();$('#autoCopy').checked=S.settings.autoCopy;
   runExport(buildRequest(range));
 }
-function quickSend(c){if(!c)return;openClip(c);const p=quickPlan(c);exportNow({start:p.inT,end:p.outT,quick:true});}
+function quickSend(c){if(!c||swapping.has(c.id))return;openClip(c);const p=quickPlan(c);exportNow({start:p.inT,end:p.outT,quick:true});}
 function renderProgressStart(req){
   const c=S.byId[req.clipId]||ed.clip,e=exp.est;
   $('#pThumbWrap').innerHTML=thumbHTML(c&&c.thumb,{eager:true,clip:c,canvas:e.mode==='copy'?'original':req.canvas,crop:{x:req.cropX,y:req.cropY,h:req.cropH}});
@@ -1839,7 +1949,7 @@ function renderDone(){
   $('#dDiscordSub').textContent=copied?'Then press Ctrl + V in any chat':'Switch to the Discord app';
   const dir=dirOf(res.path);
   $('#dFolderSub').textContent=shortPath(dir,44);$('#dFolder').title=dir;
-  $('#dFoot').innerHTML=`${ic('clock','xs')}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(res.path)}">Exported in ${(+res.elapsedSec).toFixed(1)} s · saved to ${esc(shortPath(dir,38))} · original unchanged</span>`;
+  $('#dFoot').innerHTML=`${ic('clock','xs')}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(res.path)}">Exported in ${(+res.elapsedSec).toFixed(1)} s · saved to ${esc(shortPath(dir,38))} · clip unchanged</span>`;
   const t=$('#dragTile');t.classList.remove('copied');clearTimeout(t._t);$('#dtHint').innerHTML=TILE_HINT();
 }
 let copying=false;
@@ -1925,12 +2035,13 @@ function keepFocus(box,attrs,html,fallback){
 }
 /* Folders → Storage: the space the library's clips take, the biggest three games by name and the rest together */
 function renderStorage(){
-  const total=S.clips.reduce((s,c)=>s+c.sizeBytes,0),n=S.clips.length;
+  const bin=selBytes(S.bin),total=selBytes(S.clips)+bin,n=S.clips.length;
   setHTML($('#stTotal'),S.loaded?`<b class="tnum">${fmtTotal(total)}</b><span>· ${n} clip${n===1?'':'s'}</span>`:'<span>Scanning…</span>');
   const by=[...S.games].sort((a,b)=>b.bytes-a.bytes),top=by.slice(0,3),rest=by.slice(3);
   const cols=['var(--lane-game)','var(--lane-voice)','var(--lane-mic)'];
   const segs=top.map((g,i)=>[g.name,g.bytes,cols[i]]);
   if(rest.length)segs.push([`${rest.length} other game${rest.length>1?'s':''}`,rest.reduce((s,g)=>s+g.bytes,0),'var(--bg-5)']);
+  if(bin)segs.push(['Trim bin',bin,'var(--bad)']);
   setHTML($('#stBar'),total?segs.map(s=>`<i style="width:${(s[1]/total*100).toFixed(2)}%;background:${s[2]}" title="${esc(s[0])} · ${fmtTotal(s[1])}"></i>`).join(''):'<i style="width:100%;background:var(--bg-5)"></i>');
   setHTML($('#stLegend'),segs.map(s=>`<span style="--c:${s[2]}">${esc(s[0])}<em>${fmtTotal(s[1])}</em></span>`).join(''));
 }
@@ -2188,7 +2299,7 @@ const encShort=s=>String(s||'').split(' · ')[0];
 const RATE_NAME={15:'Balanced',25:'High',40:'Maximum'};
 const HK=[['save','Save replay clip'],['toggle','Turn replay buffer on / off'],['muteMic','Mute mic in recordings'],['mark','Mark a moment'],['open','Open Backtrack']];
 const HK_LABEL=a=>(HK.find(h=>h[0]===a)||[a,a])[1];
-const HK_SUB={save:()=>`Keeps the last ${fmtBuf(recCfg().bufferSecs)}`,toggle:()=>'Plays a short sound so you know',muteMic:()=>'Doesn’t affect your voice chat',mark:()=>'The next saved clip gets a marker that trims snap to',open:()=>'Jumps straight to your newest clip'};
+const HK_SUB={save:()=>`Keeps the last ${fmtBuf(recCfg().bufferSecs)}`,toggle:()=>'Plays a short sound so you know',muteMic:()=>'Doesn’t affect your voice chat',mark:()=>'The next saved clip gets a marker that In and Out snap to',open:()=>'Jumps straight to your newest clip'};
 const lvlOf=(st,name)=>{const t=st&&st.tracks.find(x=>x.name===name);return t?clamp(+t.level||0,0,1):0;};
 // a hotkey's status only counts while it still describes the keys in settings
 function hkState(a){const st=REC.status,r=recCfg();const h=st&&st.hotkeys&&st.hotkeys.find(x=>x.action===a);return h&&r&&h.keys===(r.hotkeys[a]||'')?h:null;}
@@ -2442,6 +2553,9 @@ function route(){
   $('#app').inert=!ml.hidden||!$('#confirmLayer').hidden;
   if(!ml.hidden&&(wasHidden||!m.contains(document.activeElement)))m.focus({preventScroll:true});
   updateCrumb();
+  // no Undo over the export dialog: it could swap the file being exported. Afterwards it's back, with the key that works here
+  if(!ml.hidden){pauseUndo();if($('#toast').matches('.is-undo'))$('#toast').classList.remove('show');}
+  else if(!$('#toast').matches('.show:not(.is-undo)'))showUndo();
 }
 window.addEventListener('hashchange',route);
 document.addEventListener('keydown',e=>{
@@ -2455,6 +2569,7 @@ document.addEventListener('keydown',e=>{
   if(r==='library'){
     const card=!typing&&e.target.closest?e.target.closest('#libScroll .card'):null,id=card&&card.dataset.clip;
     if(e.key!=='Shift'&&!(e.shiftKey&&/^(Arrow\w+|Home|End)$/.test(e.key)))sel.base=null;   // any other key ends a Shift+arrow run
+    if(binView()&&!((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'))return;   // the Trim bin has only its buttons (and Undo)
     if((e.ctrlKey&&e.key.toLowerCase()==='k')||(e.key==='/'&&!typing)){e.preventDefault();$('#search').focus();$('#search').select();}
     else if(e.key==='Escape'&&typing){e.target.blur();}
     else if(e.key==='Escape'&&lib.filter==='sel'){e.preventDefault();leaveReview();}   // Review: Esc goes back, the selection stays
@@ -2505,7 +2620,7 @@ document.addEventListener('keydown',e=>{
       case ' ':e.preventDefault();toggle();break;
       case 'i':case 'I':setIn();break;
       case 'o':case 'O':setOut();break;
-      case 'e':case 'E':e.preventDefault();if(e.shiftKey)go('export');else exportNow();break;
+      case 'e':case 'E':e.preventDefault();if(e.shiftKey)exportOpts();else exportNow();break;
       case 'm':case 'M':addMarker();break;
       case 'Delete':case 'Backspace':e.preventDefault();removeMarker();break;
       case 'l':case 'L':$('#loopBtn').click();break;
@@ -2536,7 +2651,7 @@ async function loadAll(){
       BT.recorderStatus().then(applyStatus,e=>BT.log('warn','recorder_status failed: '+errMsg(e)));
       renderRecorder();route();
     }
-    setClips(await BT.listClips());
+    const [list]=await Promise.all([BT.listClips(),loadBin()]);setClips(list);
   }catch(e){
     S.loadError=errMsg(e);BT.log('error','initial load failed: '+S.loadError);
     if(!S.settings)S.settings={clipDirs:[],exportDir:'',defaultPreset:'d20',customMb:25,autoCopy:true,quickLen:20,ffmpegPath:''};
@@ -2547,7 +2662,7 @@ let refetchT=0,refetching=false,refetchAgain=false;
 async function refetch(){
   if(refetching){refetchAgain=true;return;}refetching=true;const scan=++scanStarted;
   try{
-    const [s,list]=await Promise.all([BT.getSettings(),BT.listClips()]);
+    const [s,list]=await Promise.all([BT.getSettings(),BT.listClips(),loadBin()]);
     scanDone=Math.max(scanDone,scan);   // folders added before this rescan started stop "Looking for clips…"
     S.settings=s;
     // keep the open clip's unsaved edits; the rest of the editor state (In/Out, playhead, mix) stays as it is
@@ -2556,7 +2671,7 @@ async function refetch(){
     if(ed.clip){
       const n=S.byId[ed.clip.id];
       // a clip opened before it had a thumbnail gets one; a new one from trimming waits for the clip to open again
-      if(n){if(ed.clip.edits)n.edits=ed.clip.edits;ed.clip=n;syncClipChrome();if(n.thumb&&!ed.film){ed.film=n.thumb;$('#pvImg').src=BT.src(n.thumb);$('#pvImg').hidden=false;$('#pvPh').hidden=true;renderFilm();}}
+      if(n){if(ed.clip.edits&&!restoring())n.edits=ed.clip.edits;ed.clip=n;syncClipChrome();if(n.thumb&&!ed.film){ed.film=n.thumb;$('#pvImg').src=BT.src(n.thumb);$('#pvImg').hidden=false;$('#pvPh').hidden=true;renderFilm();}}
       else if(!exp.running){
         const inEd=cur()==='editor'||cur().startsWith('export');closeClip();
         if(inEd){toast('This clip was moved or deleted outside Backtrack','alert');go('library');}

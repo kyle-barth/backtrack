@@ -599,6 +599,46 @@ pub fn save_trimmed_copy(tools: &Tools, clip: &Clip, start: f64, end: f64, out_d
     Ok(out)
 }
 
+/// The same cut for a clip that's trimmed itself (trim_bin.rs): a file of its own kind, with its metadata kept.
+pub struct Trim {
+    cut: CopyCut,
+    end: f64,
+    /// MP4 and MOV can say "opens `lead` seconds in". Other kinds (MKV) can't, so those keep the lead-in, up to a
+    /// second or two before the In point, and the selection starts after it.
+    marks: bool,
+}
+
+impl Trim {
+    pub fn new(tools: &Tools, clip: &Clip, start: f64, end: f64) -> Result<Trim, String> {
+        let keys = clip_keys(tools, clip).ok_or("The video's keyframes couldn't be read")?;
+        let ext = Path::new(&clip.path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        Ok(Trim { cut: CopyCut::new(clip, start, Some(&keys)), end, marks: ext != "mkv" })
+    }
+
+    /// Where the In point is in the new file.
+    pub fn in_t(&self) -> f64 {
+        if self.marks { 0.0 } else { self.cut.lead }
+    }
+
+    /// Write it to `out`. `meta`: its BACKTRACK_META.
+    pub fn run(&self, tools: &Tools, clip: &Clip, meta: &str, out: &Path, job: &Job) -> Result<(), String> {
+        let mut args = self.cut.input(clip, self.end);
+        args.extend(["-map", "0", "-ignore_unknown", "-c", "copy", "-metadata"].map(String::from));
+        args.push(format!("BACKTRACK_META={meta}"));
+        if self.marks {
+            // The file's own type fields come back as metadata when a clip is copied; without this they'd pile up.
+            args.extend(["-metadata", "major_brand=", "-metadata", "minor_version=", "-metadata", "compatible_brands="].map(String::from));
+            args.extend(self.cut.output(out));
+            if let Some(flags) = args.iter_mut().find(|a| *a == "+faststart") {
+                *flags = "+faststart+use_metadata_tags".into();
+            }
+        } else {
+            args.extend(["-avoid_negative_ts".into(), "make_zero".into(), out.to_string_lossy().into_owned()]);
+        }
+        run_ffmpeg(tools, &args, (self.end - self.cut.ss).max(0.1), job, |_| {})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,7 +650,7 @@ mod tests {
             game_id: "rocket-league".into(), recorded_at: 0, duration: 58.333, size_bytes: 194_674_943,
             width: 1920, height: 1080, fps: 60.0, video_kbps: 26104.0,
             audio_tracks: (0..3).map(|i| AudioTrack { index: i, name: format!("T{i}"), channels: 2 }).collect(),
-            thumb: None, fav: false, edits: None, exports: vec![], source: "gg".into(),
+            thumb: None, fav: false, edits: None, exports: vec![], source: "gg".into(), modified: 0, trimmed: None,
         }
     }
 

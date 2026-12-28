@@ -83,13 +83,20 @@ pub fn delete_all(paths: &[String]) -> Vec<Result<(), String>> {
         .map(|p| match std::fs::remove_file(p) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(match e.raw_os_error() {
-                Some(32) | Some(33) => "It's open in another program".into(), // sharing / lock violation
-                Some(5) => "Windows denied access to it".into(),
-                _ => e.to_string(),
-            }),
+            Err(e) => Err(io_reason(&e)),
         })
         .collect()
+}
+
+/// Why Windows didn't move, write or delete a file, in a few plain words.
+pub fn io_reason(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(32) | Some(33) => "It's open in another program".into(), // sharing / lock violation
+        Some(5) => "Windows denied access to it".into(),
+        Some(2) | Some(3) => "The file isn't there any more".into(),
+        Some(39) | Some(112) => "There isn't enough free space on its drive".into(),
+        _ => e.to_string(),
+    }
 }
 
 /// The Recycle Bin of the drive a file is on.

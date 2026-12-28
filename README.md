@@ -13,6 +13,7 @@ Everything runs on your PC. There's no account, no cloud and no telemetry. The o
 - **Replay buffer.** It keeps the last 60 seconds (or up to 5 minutes) in memory and records on your GPU, so it costs about 1% CPU.
 - **Three audio tracks, like GG.** You get game audio, voice chat (Discord) and your mic, each on its own track, so you can turn any of them down or off later.
 - **A simple trim editor.** It has a waveform for each track, markers and smooth timeline scrubbing.
+- **Trim to save space.** Cut a clip down to the part you want, with no loss in quality. The full clip waits in the Trim bin for 24 hours in case you change your mind.
 - **Discord-ready export.** It picks the best resolution and frame rate that fits Discord's free 20 MB (or Nitro's 50 / 500 MB, or any size you like) and copies the file to your clipboard, or you drag it straight into a chat.
 - **Clean up in bulk.** Select clips with a click on their corner, Ctrl/Shift+click or a game's **Select all**, then move them all to the Recycle Bin at once, with Undo. It checks first that the Recycle Bin can actually keep them.
 - **Works with your GG clips.** Point it at your SteelSeries Moments folder and it picks up game names, trims and the separate audio tracks.

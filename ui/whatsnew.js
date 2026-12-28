@@ -15,10 +15,13 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
-  { version: '0.5.7', date: '2026-12-28', title: 'Remembers how you work', items: [
+  { version: '0.6.0', date: '2026-12-28', title: 'Trim clips to save space', items: [
+    { kind: 'new', text: 'Trim a clip down to the part you want', more: 'Set In and Out in the editor, then click “Trim to”. Everything outside the selection is deleted, and what’s left looks exactly the same.', highlight: true },
+    { kind: 'new', text: 'Get the full clip back for 24 hours', more: 'It waits in the Trim bin, in your library’s sidebar. Restore it from there, or delete it straight away to free the space sooner.', highlight: true },
     { kind: 'improved', text: 'Exports start at the size you used last', more: 'Export a clip at 50 MB and the next one starts at 50 MB too. You can still change it in Settings.', go: '#settings-exports', goLabel: 'Open export settings', highlight: true },
     { kind: 'improved', text: 'Your library opens the way you left it', more: 'By game or By date, whichever you used last.' },
     { kind: 'improved', text: 'Next clip follows By date', more: 'With By date on, the editor’s Previous and Next buttons go through your clips by date instead of staying in one game.' },
+    { kind: 'fixed', text: 'Deleting a clip can’t freeze the window any more', more: 'It could, very rarely, if the library was being refreshed at the same moment.' },
   ] },
   { version: '0.5.6', date: '2026-12-28', title: 'A bigger ultrawide preview', items: [
     { kind: 'improved', text: 'Ultrawide clips fill the editor’s preview', more: 'The black bars above and below them are gone, so the video is bigger. Clips in other shapes, like 4:3, lose their bars too.', highlight: true },

@@ -63,6 +63,15 @@ const BT = {
   exportClip:       req                     => call('export_clip', { req }),
   cancelExport:     ()                      => call('cancel_export'),
   saveTrimmedCopy:  (clipId, start, end)    => call('save_trimmed_copy', { clipId, start, end }),
+  /** the clip becomes just start..end (no re-encode); its full version goes to the Trim bin for 24 hours → the updated Clip.
+      One full version per clip: trimming it again keeps the first one and restarts its 24 hours. */
+  trimClip:         (clipId, start, end)    => call('trim_clip', { clipId, start, end }),
+  /** the Trim bin → [{ id, clipId, fileName, game, gameId, recordedAt, thumb, width, height, duration, sizeBytes, trimmedAt, expiresAt }] */
+  listBin:          ()                      => call('list_bin'),
+  /** the full clips take their trimmed ones' place, with the selection still set → { restored: [id], failed: [{ id, error }] } */
+  restoreFull:      ids                     => call('restore_full', { ids }),
+  /** for good → { deleted: [id], failed: [{ id, error }] } */
+  deleteFull:       ids                     => call('delete_full', { ids }),
   copyFile:         path                    => call('copy_file', { path }),
   reveal:           path                    => call('reveal', { path }),
   openPath:         path                    => call('open_path', { path }),
@@ -115,8 +124,9 @@ const BT = {
   },
 
   /* ---------------------------------------------------------------- files, window, dialogs */
-  /** absolute path on disk → URL usable in <img>/<video>/<audio> (Tauri asset protocol). '' when there is nothing to load. */
-  src: p => backend.src(p),
+  /** absolute path on disk → URL usable in <img>/<video>/<audio> (Tauri asset protocol). '' when there is nothing to load.
+      v: changes when the file does (clip.modified), so a trimmed clip isn't played from what the window kept of the full one. */
+  src: (p, v) => { const u = backend.src(p); return tauri && u && v ? `${u}?v=${v}` : u; },
   /** folder picker → absolute path, or null when cancelled */
   pickFolder: lift(opts => backend.pickFolder(opts)),
   appVersion: lift(() => backend.appVersion()),

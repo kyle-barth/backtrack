@@ -281,8 +281,6 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .card:hover .thumb img{transform:scale(1.035)}
 .card.new .thumb{box-shadow:0 0 0 2px var(--accent),0 0 28px rgba(214,104,0,.26)}
 .dur{position:absolute;right:8px;bottom:8px;z-index:2;padding:3px 6px;border-radius:5px;background:rgba(5,7,10,.78);font:600 11.5px/1.2 var(--font);font-variant-numeric:tabular-nums;color:#fff}
-.dur.trim{display:flex;align-items:center;gap:4px}
-.dur.trim .i{width:11px;height:11px;color:var(--accent)}
 .hero-meta em.of{font-style:normal;color:var(--text-3)}
 .badge-new{position:absolute;left:8px;top:8px;z-index:2;padding:3px 7px;border-radius:5px;background:var(--accent);color:var(--accent-ink);font:800 10.5px/1.2 var(--font);letter-spacing:.07em;text-transform:uppercase;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .thumb-hover{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .15s;z-index:1;background:rgba(5,7,10,.18)}
@@ -471,7 +469,6 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .ec-export .lbl{margin-right:auto}
 .ec-row2{display:flex;gap:8px}
 .ec-row2 .btn{flex:1}
-.ec-note{font-size:12px;color:var(--text-3);text-align:center;line-height:1.35;margin-top:-4px}
 .ec-save{width:100%;height:30px}
 .ins-rail{display:none;flex-direction:column;align-items:center;gap:4px;padding:10px 0;height:100%}
 .ed-main.collapsed .ins-scroll,.ed-main.collapsed .export-card{display:none}
@@ -500,8 +497,12 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .kb-btn:hover{background:var(--bg-4)}
 .tfield kbd{height:19px;min-width:19px;font-size:10.5px}
 .tl-arrow{color:var(--text-3)}
-.sel-dur{display:flex;align-items:center;gap:7px;height:34px;padding:0 12px;margin-left:4px;border-radius:var(--r-md);background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent-hi);font-size:12.5px;font-weight:600;white-space:nowrap}
+/* the selection's length, and with a part selected the button that trims the clip to it */
+.sel-dur{display:flex;align-items:center;justify-content:center;gap:7px;min-width:154px;height:34px;padding:0 12px;margin-left:4px;border-radius:var(--r-md);background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent-hi);font-size:12.5px;font-weight:600;white-space:nowrap;transition:background .12s,border-color .12s}
+.sel-dur:hover{background:rgba(214,104,0,.26);border-color:var(--accent)}
 .sel-dur b{font-size:14px;font-weight:700;color:#f8e4d1;font-variant-numeric:tabular-nums}
+.sel-dur[aria-disabled=true]{background:none;border-color:var(--line-2);color:var(--text-3);cursor:default}
+.sel-dur[aria-disabled=true] b{color:var(--text-2)}
 .tl-zoom{display:flex;align-items:center;gap:2px}
 .tl-zoom .rng{width:84px;--c:var(--text-2)}
 .zoom-lbl{width:32px;height:32px;display:grid;place-items:center;border-radius:var(--r-sm);font-size:12px;color:var(--text-2);font-weight:600;font-variant-numeric:tabular-nums}
@@ -580,11 +581,10 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 #mkLayer{position:absolute;inset:0;pointer-events:none}
 #mkLayer .mk{pointer-events:auto}
 #mkLines{position:absolute;inset:0;z-index:4;pointer-events:none}
-/* ghost: the range a one-click "Trim to N s" would pick, shown while hovering that button */
+/* ghost: the range a one-click "Select N s" would pick, shown while hovering that button */
 .tl-ghost{position:absolute;top:-3px;bottom:-3px;z-index:5;border:2px dashed var(--accent-hi);border-radius:9px;background:rgba(239,125,22,.12);box-shadow:0 0 0 9999px rgba(5,7,10,.28);pointer-events:none;animation:ghostIn .15s var(--ease)}
 @keyframes ghostIn{from{opacity:0}}
 .tl-ghost-lbl{position:absolute;top:6px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:12px;background:#271a0e;border:1px solid var(--accent-line);color:#f8e4d1;font:650 12px/1 var(--font);font-variant-numeric:tabular-nums;white-space:nowrap}
-.tl-ghost-lbl svg{color:var(--accent)}
 
 /* =========================================================
    Modal (export)
@@ -1217,6 +1217,18 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
 .cf-body b.cf-em{word-break:normal;white-space:nowrap}
 
 /* =========================================================
+   Trim + Trim bin
+   ========================================================= */
+/* while the trim's confirm is up, the timeline stays lit below it and the parts that go turn red */
+.trimming #confirmLayer{padding-bottom:calc(var(--tl-h) + 24px)}
+.trimming .tl-scroll{position:relative;z-index:61}
+.trimming .mask{background:repeating-linear-gradient(-45deg,rgba(255,93,108,.3) 0 5px,rgba(96,16,26,.62) 5px 10px)}
+.lib.in-bin :is(.search,#groupSeg,#sortBtn),.lib:not(.in-bin) #binAll{display:none}
+.dur.left{right:auto;left:8px}
+.bin-card .btn,.bin-card .icon-btn{flex:none}
+.bin-card .icon-btn{width:30px;height:30px;margin-left:-4px}
+
+/* =========================================================
    Responsive: 1280 x 720 minimum
    ========================================================= */
 @media (max-width:1400px){
@@ -1228,7 +1240,6 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   .search{width:260px}
   .timeline{--head-w:300px;--vol-w:110px}
   .tp-vol .rng{display:none}           /* preview volume: icon toggles mute, wheel adjusts */
-  .sel-dur .w{display:none}            /* "Selection" word; the scissors pill + tooltip carry it */
   .tl-zoom .rng{width:72px}
 }
 /* compact height: below ~833 px the full-size timeline + Export card can't leave room for the panel sections */
@@ -1258,7 +1269,6 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   .ec-size .big{font-size:22px}
   .ec-export,.split .split-more{height:40px}
   .ec-tip{min-height:32px}
-  .ec-note{margin-top:-2px}
   .buf-card{padding:9px 12px 9px}
   .bc-wave{height:22px;margin:7px 0 6px}
   .set-main{padding:22px 32px 36px}
@@ -1400,6 +1410,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
         <label class="search"><svg class="i sm"><use href="#i-search"/></svg><input id="search" placeholder="Search games, dates…" autocomplete="off"><kbd>Ctrl K</kbd></label>
         <div class="seg" id="groupSeg"><button data-g="game" class="on">By game</button><button data-g="date">By date</button></div>
         <button class="btn" id="sortBtn"><svg class="i sm"><use href="#i-sort"/></svg><span id="sortLbl">Newest first</span><svg class="i xs muted"><use href="#i-chev-d"/></svg></button>
+        <button class="btn" id="binAll"><svg class="i sm"><use href="#i-trash"/></svg>Delete all</button>
       </div>
       <!-- multi-select: shown while at least one clip is selected (app.js syncSel). It floats at the bottom but comes
            before the grid in the DOM, so Tab reaches it right after the search / group / sort row. -->
@@ -1425,7 +1436,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
         <span id="cbIcoWrap" style="display:contents"></span>
         <div class="cb-tt">
           <div class="cb-name static" id="cbName"><span id="cbTitle"></span></div>
-          <span class="saved" id="savedInd" data-tip="In / Out and markers are remembered for this clip. The original file never changes." data-tip-pos="b"><svg class="i xs"><use href="#i-check-c"/></svg><span class="st" id="savedTxt">Edits saved</span></span>
+          <span class="saved" id="savedInd" data-tip="In / Out and markers are remembered for this clip." data-tip-pos="b"><svg class="i xs"><use href="#i-check-c"/></svg><span class="st" id="savedTxt">Edits saved</span></span>
         </div>
       </div>
       <div class="cb-meta">
@@ -1504,8 +1515,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
             <button class="btn primary ec-export" id="exportBtn" data-tip="Export now with this size  ·  E"><svg class="i"><use href="#i-upload"/></svg><span class="lbl">Export for Discord</span><kbd>E</kbd></button>
             <button class="btn primary split-more" id="exportOpts" aria-label="Export options" data-tip="Options…  ·  Shift+E"><svg class="i"><use href="#i-chev-d"/></svg></button>
           </div>
-          <button class="btn ghost sm ec-save" id="saveCopy"><svg class="i xs"><use href="#i-scissors"/></svg><span id="saveCopyLbl">Save trimmed copy</span><span class="muted" id="saveCopyMeta"></span></button>
-          <p class="ec-note">Both create a new file. Your original clip is never changed.</p>
+          <button class="btn ghost sm ec-save" id="saveCopy"><svg class="i xs"><use href="#i-copy"/></svg><span id="saveCopyLbl">Save trimmed copy</span><span class="muted" id="saveCopyMeta"></span></button>
         </div>
         <div class="ins-rail">
           <button class="rail-btn" data-rail="canvas" data-tip="Canvas" data-tip-pos="l"><svg class="i"><use href="#i-video"/></svg></button>
@@ -1524,8 +1534,8 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
             <div class="tfield" id="inField"><span class="k">In</span><input class="tv" id="inV" value="" spellcheck="false" autocomplete="off" inputmode="decimal" aria-label="In point, minutes:seconds" data-tip="Type a time · Enter to apply"><button class="kb-btn" id="inSet" data-tip="Set In at playhead  ·  I" aria-label="Set In at playhead"><kbd>I</kbd></button></div>
             <svg class="i xs tl-arrow"><use href="#i-chev-r"/></svg>
             <div class="tfield" id="outField"><span class="k">Out</span><input class="tv" id="outV" value="" spellcheck="false" autocomplete="off" inputmode="decimal" aria-label="Out point, minutes:seconds" data-tip="Type a time · Enter to apply"><button class="kb-btn" id="outSet" data-tip="Set Out at playhead  ·  O" aria-label="Set Out at playhead"><kbd>O</kbd></button></div>
-            <div class="sel-dur" data-tip="Selection length · what gets exported"><svg class="i sm"><use href="#i-scissors"/></svg><span class="w">Selection</span><b id="selDur"></b></div>
-            <button class="icon-btn" id="resetTrim" data-tip="Select the full clip  ·  Ctrl+Z undoes" aria-label="Reset selection to the full clip"><svg class="i"><use href="#i-reset"/></svg></button>
+            <button class="sel-dur" id="trimBtn" aria-disabled="true"><svg class="i sm"><use href="#i-scissors"/></svg><span id="selW">Selection</span><b id="selDur"></b></button>
+            <button class="icon-btn" id="resetTrim" data-tip="Select the whole clip  ·  Ctrl+Z undoes" aria-label="Reset selection to the whole clip"><svg class="i"><use href="#i-reset"/></svg></button>
           </div>
         </div>
         <div class="tp-ctrls">
@@ -1752,7 +1762,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
       </div>
       <footer class="m-foot">
         <label class="check"><input type="checkbox" id="autoCopy" checked><span class="cb"></span>Copy file to clipboard when done</label>
-        <span class="foot-note"><svg class="i xs"><use href="#i-info"/></svg>Your original clip is never changed</span>
+        <span class="foot-note"><svg class="i xs"><use href="#i-info"/></svg>Exporting never changes your clip</span>
         <span class="spacer"></span>
         <button class="btn" data-close>Cancel</button>
         <button class="btn primary lg" id="mExport"><svg class="i"><use href="#i-upload"/></svg>Export<kbd>Enter</kbd></button>
@@ -1803,7 +1813,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
     <div class="v-error">
       <header class="m-head">
         <span class="m-ico bad"><svg class="i lg"><use href="#i-alert"/></svg></span>
-        <div class="m-title"><h2>Export failed</h2><p id="eSub">Nothing was saved. Your original clip is unchanged.</p></div>
+        <div class="m-title"><h2>Export failed</h2><p id="eSub">Nothing was saved. Your clip is unchanged.</p></div>
         <button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
       </header>
       <div class="err-body">

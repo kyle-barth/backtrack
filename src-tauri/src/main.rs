@@ -11,6 +11,7 @@ mod rec_app;
 mod recorder;
 mod settings;
 mod sys;
+mod trim_bin;
 mod update;
 mod util;
 mod winutil;
@@ -37,6 +38,8 @@ struct AppState {
     settings: Mutex<Settings>,
     tools: Mutex<Option<Tools>>,
     lib: Library,
+    /// The full versions of trimmed clips, kept for 24 hours.
+    trim_bin: trim_bin::TrimBin,
     job: Job,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     thumb_failed: Mutex<HashSet<String>>,
@@ -76,11 +79,27 @@ impl AppState {
         self.lib.get(id).ok_or_else(|| "That clip is no longer in the library.".to_string())
     }
 
+    /// A clip's file was deleted: drop it from the library. Its full version, if there's one in the Trim bin, stays.
+    fn forget(&self, id: &str, path: &str) -> Option<library::Forgotten> {
+        let f = self.lib.forget(id)?;
+        self.trim_bin.trimmed_deleted(Path::new(path), f.entry.as_ref());
+        Some(f)
+    }
+
     /// A clip went to the Recycle Bin: drop it from the library, but remember it so Undo can bring it back.
     fn binned(&self, id: &str, path: &str) {
-        if let Some(f) = self.lib.forget(id) {
+        if let Some(f) = self.forget(id, path) {
             self.binned.lock().unwrap().insert(id.to_string(), (path.to_string(), f));
         }
+    }
+
+    /// Take the one job slot, so that an export, a trimmed copy, a trim and a restore never use a clip's file at once.
+    fn start_job(&self) -> Result<(), String> {
+        if self.job.running.swap(true, Ordering::SeqCst) {
+            return Err("An export is running; try again when it finishes.".into());
+        }
+        self.job.cancel.store(false, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -345,10 +364,7 @@ struct SavedCopy {
 #[tauri::command]
 async fn save_trimmed_copy(state: St<'_>, clip_id: String, start: f64, end: f64) -> Result<SavedCopy, String> {
     let st = state.inner().clone();
-    if st.job.running.swap(true, Ordering::SeqCst) {
-        return Err("An export is running; try again when it finishes.".into());
-    }
-    st.job.cancel.store(false, Ordering::SeqCst);
+    st.start_job()?;
     let st2 = st.clone();
     let result = blocking(move || {
         let tools = st2.tools().ok_or(FFMPEG_MISSING)?;
@@ -372,6 +388,73 @@ async fn save_trimmed_copy(state: St<'_>, clip_id: String, start: f64, end: f64)
     })
     .await;
     st.job.running.store(false, Ordering::SeqCst);
+    result
+}
+
+/// Cut a clip down to its selection (trim_bin.rs). The full version goes to the Trim bin for 24 hours. → the trimmed clip.
+#[tauri::command]
+async fn trim_clip(app: AppHandle, state: St<'_>, clip_id: String, start: f64, end: f64) -> Result<Clip, String> {
+    let st = state.inner().clone();
+    st.start_job()?;
+    let st2 = st.clone();
+    let result = blocking(move || {
+        let tools = st2.tools().ok_or(FFMPEG_MISSING)?;
+        let clip = st2.clip(&clip_id)?;
+        st2.trim_bin.trim(&st2.lib, &tools, &st2.job, &clip, start, end)?;
+        st2.scan();
+        st2.clip(&clip_id)
+    })
+    .await;
+    st.job.running.store(false, Ordering::SeqCst);
+    // Told even when it failed: the full clip may be in the bin.
+    let _ = app.emit("library-changed", ());
+    result
+}
+
+#[tauri::command]
+async fn list_bin(state: St<'_>) -> Result<Vec<trim_bin::FullClip>, String> {
+    let st = state.inner().clone();
+    blocking(move || Ok(st.trim_bin.list())).await
+}
+
+#[derive(Serialize)]
+struct FullsRestored {
+    restored: Vec<String>,
+    failed: Vec<trim_bin::Failure>,
+}
+
+/// Put full clips back in place of their trimmed versions.
+#[tauri::command]
+async fn restore_full(app: AppHandle, state: St<'_>, ids: Vec<String>) -> Result<FullsRestored, String> {
+    let st = state.inner().clone();
+    st.start_job()?;
+    let st2 = st.clone();
+    let result = blocking(move || {
+        let (restored, failed) = st2.trim_bin.restore(&st2.lib, &ids);
+        Ok(FullsRestored { restored, failed })
+    })
+    .await;
+    st.job.running.store(false, Ordering::SeqCst);
+    let _ = app.emit("library-changed", ());
+    result
+}
+
+#[derive(Serialize)]
+struct FullsDeleted {
+    deleted: Vec<String>,
+    failed: Vec<trim_bin::Failure>,
+}
+
+/// Delete full clips for good, before their 24 hours are over.
+#[tauri::command]
+async fn delete_full(app: AppHandle, state: St<'_>, ids: Vec<String>) -> Result<FullsDeleted, String> {
+    let st = state.inner().clone();
+    let result = blocking(move || {
+        let (deleted, failed) = st.trim_bin.delete(&ids);
+        Ok(FullsDeleted { deleted, failed })
+    })
+    .await;
+    let _ = app.emit("library-changed", ());
     result
 }
 
@@ -477,7 +560,7 @@ async fn trash_clips(app: AppHandle, state: St<'_>, clip_ids: Vec<String>, perma
             match r {
                 Ok(()) => {
                     if permanent {
-                        st.lib.forget(&id);
+                        st.forget(&id, &path);
                     } else {
                         st.binned(&id, &path);
                     }
@@ -609,6 +692,7 @@ fn main() {
         settings: Mutex::new(settings),
         tools: Mutex::new(ffmpeg::locate()),
         lib: Library::load(),
+        trim_bin: trim_bin::TrimBin::load(&util::data_dir()),
         job: Job::default(),
         watcher: Mutex::new(None),
         thumb_failed: Mutex::new(HashSet::new()),
@@ -676,13 +760,25 @@ fn main() {
             let _ = std::fs::create_dir_all(&clips_dir);
             // Clips whose save didn't get to rename them (name.part.mp4) get their names now, before the first scan.
             recorder::recover_unfinished(Path::new(&clips_dir));
+            // The same for a trim that didn't get to its end. Full clips whose 24 hours ended while Backtrack was closed go.
+            let clip_dirs = state.settings.lock().unwrap().clip_dirs.clone();
+            state.trim_bin.recover(&state.lib, &clip_dirs);
+            state.trim_bin.expire(&state.lib, util::now_ms());
             allow_dirs(&handle, &allowed_dirs(&state));
             start_watcher(&handle, &state);
-            // Warm the library in the background so the first list_clips is quick.
-            let st = state.clone();
+            // Warm the library in the background so the first list_clips is quick. Then keep emptying the Trim bin.
+            let (st, app2) = (state.clone(), handle.clone());
             std::thread::spawn(move || {
                 st.scan();
                 export::clean_stale_passlogs();
+                let mut changed = st.tools().map_or(false, |t| st.trim_bin.adopt(&st.lib, &t, &clip_dirs));
+                loop {
+                    if changed {
+                        let _ = app2.emit("library-changed", ());
+                    }
+                    std::thread::sleep(st.trim_bin.next_look(util::now_ms()));
+                    changed = st.trim_bin.expire(&st.lib, util::now_ms());
+                }
             });
             if let Some(win) = app.get_webview_window("main") {
                 // Fit the window on smaller or scaled displays.
@@ -737,6 +833,10 @@ fn main() {
             export_clip,
             cancel_export,
             save_trimmed_copy,
+            trim_clip,
+            list_bin,
+            restore_full,
+            delete_full,
             copy_file,
             reveal,
             open_path,

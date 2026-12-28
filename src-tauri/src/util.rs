@@ -5,16 +5,25 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Roaming app data: settings, the user's favourites / edits / export history, the log.
+/// Debug builds only: `BACKTRACK_HOME` keeps settings, user data and cache in a folder of its own, so a test run never
+/// touches those of the installed app.
+fn test_home() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var_os("BACKTRACK_HOME").map(PathBuf::from)
+}
+
+/// Roaming app data: settings, the user's favourites / edits / export history, the Trim bin's list, the log.
 pub fn data_dir() -> PathBuf {
-    let d = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Backtrack");
+    let d = test_home().map(|h| h.join("data")).unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Backtrack"));
     let _ = std::fs::create_dir_all(&d);
     d
 }
 
 /// Local cache: probe index, generated thumbnails, extracted audio, two-pass logs.
 pub fn cache_dir() -> PathBuf {
-    let d = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Backtrack");
+    let d = test_home().map(|h| h.join("cache")).unwrap_or_else(|| dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Backtrack"));
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -52,6 +61,19 @@ pub fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// `write_json_atomic`, and on the disk before it returns: a power cut right after can't leave the file empty, or the old
+/// one in its place.
+pub fn write_json_synced<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    let _ = OpenOptions::new().write(true).open(path).and_then(|f| f.sync_all());
+    Ok(())
 }
 
 pub fn now_ms() -> u64 {
