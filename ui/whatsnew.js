@@ -15,6 +15,10 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.6', date: '2026-12-28', title: 'A bigger ultrawide preview', items: [
+    { kind: 'improved', text: 'Ultrawide clips fill the editor’s preview', more: 'The black bars above and below them are gone, so the video is bigger. Clips in other shapes, like 4:3, lose their bars too.', highlight: true },
+    { kind: 'new', text: 'Reset a crop with one click', more: 'Once you’ve moved or resized a crop, a reset button next to its label puts it back in the centre at full height.' },
+  ] },
   { version: '0.5.5', date: '2026-12-25', title: 'Exports that fit', items: [
     { kind: 'fixed', text: 'Discord exports no longer come out over the size limit', more: 'A clip that starts quiet and then gets busy could come out too big to send, even when Backtrack said it fits. It now measures the part you picked, and makes the file smaller if it has to.', highlight: true },
     { kind: 'fixed', text: 'Exports without a re-encode start where you trimmed', more: 'They could start up to two seconds early, with no sound until your In point. Trimmed copies start in the right place too.', highlight: true },

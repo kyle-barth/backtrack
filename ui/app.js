@@ -1324,7 +1324,8 @@ function setCanvas(cv){
 /* switching between the two crops keeps the crop centred on the same spot (the game), at the same height */
 $$('.copt').forEach(b=>b.addEventListener('click',()=>{const to=b.dataset.canvas,from=ed.canvas;if(to===from)return;
   const ce=from!=='original'&&to!=='original'?cropCentre():null;setCanvas(to);if(ce){placeCrop(ce.cx,ce.cy,ed.cropH);positionCrop();}scheduleSave();}));
-/* The video sits in the 16:9 preview like object-fit: contain (an ultrawide clip has bars above and below it). */
+/* Where the video sits in the preview, like object-fit: contain: all of it (the preview has the clip's shape), except in
+   full screen, where a clip that isn't the monitor's shape has bars. */
 function videoBox(){
   const p=$('#preview'),W=p.clientWidth,H=p.clientHeight,c=ed.clip,r=c&&c.height?c.width/c.height:16/9;
   let w=W,h=W/r;if(h>H){h=H;w=H*r;}
@@ -1343,11 +1344,19 @@ function positionCrop(){
   const b=videoBox(),{cwF,chF}=cropFrac(ed.clip,ed.canvas,ed.cropH),w=cwF*b.w,h=chF*b.h;
   Object.assign(win.style,{left:(b.x+ed.cropX*(1-cwF)*b.w)+'px',top:(b.y+ed.cropY*(1-chF)*b.h)+'px',width:w+'px',height:h+'px'});
   win.classList.toggle('narrow',w<190);
+  $('#cropReset').hidden=!cropMoved();
 }
+/* Reset puts a moved or resized crop back where it starts: centred, full height */
+const cropMoved=()=>Math.abs(ed.cropX-.5)>.0005||Math.abs(ed.cropY-.5)>.0005||ed.cropH<.9995;
+$('#cropReset').addEventListener('click',()=>{
+  const c=ed.clip,was={cropX:ed.cropX,cropY:ed.cropY,cropH:ed.cropH};
+  ed.cropX=ed.cropY=.5;ed.cropH=1;cropChanged();$('#cropWin').focus({preventScroll:true});   // the button is gone now
+  toast('Crop reset','reset',{label:'Undo',fn:()=>{if(ed.clip!==c)return;Object.assign(ed,was);cropChanged();}});
+});
 /* drag the crop to move it, its corner to resize it (the opposite corner stays put); the wheel resizes it around its
    centre. Saved when the drag ends. */
 $('#cropWin').addEventListener('pointerdown',e=>{
-  if(e.button!==0)return;e.preventDefault();$('#cropWin').focus({preventScroll:true});
+  if(e.button!==0||e.target.closest('.crop-reset'))return;e.preventDefault();$('#cropWin').focus({preventScroll:true});
   const b=videoBox(),x0=e.clientX,y0=e.clientY,s={x:ed.cropX,y:ed.cropY,h:ed.cropH},f0=cropFrac(ed.clip,ed.canvas,s.h);
   const corner=!!e.target.closest('.crop-size'),left0=s.x*(1-f0.cwF),top0=s.y*(1-f0.chF);
   const mv=ev=>{
@@ -1368,7 +1377,7 @@ $('#cropWin').addEventListener('pointerdown',e=>{
 });
 $('#cropWin').addEventListener('wheel',e=>{e.preventDefault();const ce=cropCentre();placeCrop(ce.cx,ce.cy,ed.cropH*(e.deltaY>0?.95:1/.95));cropChanged();},{passive:false});
 /* double-click: back to full height, around the same centre */
-$('#cropWin').addEventListener('dblclick',e=>{if(e.target.closest('.crop-size'))return;const ce=cropCentre();placeCrop(ce.cx,ce.cy,1);cropChanged();});
+$('#cropWin').addEventListener('dblclick',e=>{if(e.target.closest('.crop-size,.crop-reset'))return;const ce=cropCentre();placeCrop(ce.cx,ce.cy,1);cropChanged();});
 /* keys, with the crop focused: arrows move it (Shift: further), + and − resize it, Home / End go to the edges */
 $('#cropWin').addEventListener('keydown',e=>{
   const st=e.shiftKey?.1:.02,mv={ArrowLeft:[-st,0],ArrowRight:[st,0],ArrowUp:[0,-st],ArrowDown:[0,st]}[e.key];
@@ -1443,6 +1452,7 @@ function openClip(c){
   setSaved(e?'ok':'none');
   ed.film=c.thumb||'';const pv=$('#pvImg'),tu=ed.film?BT.src(ed.film):'';
   if(tu){pv.src=tu;pv.hidden=false;$('#pvPh').hidden=true;}else{pv.removeAttribute('src');pv.hidden=true;$('#pvPh').hidden=false;}
+  $('#preview').style.setProperty('--ar',c.width&&c.height?(c.width/c.height).toFixed(5):'');
   syncClipChrome();
   $('#tTot').textContent='of '+fmt(dur);
   loadMedia(c,ed.gen);
