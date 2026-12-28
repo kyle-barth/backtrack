@@ -407,6 +407,7 @@ function renderLibrary(keepScroll){
   let anchors=null;
   if(keepScroll){const top=sc.getBoundingClientRect().top;anchors=[];for(const el of $$('#libScroll .card[data-clip]')){const b=el.getBoundingClientRect();if(b.bottom<=top+4)continue;anchors.push([el.dataset.clip,b.top-top]);if(anchors.length>=40)break;}}
   $('.lib').classList.toggle('in-bin',binView());
+  $('.lib').classList.toggle('in-game',!!S.G[lib.filter]);   // By game / By date does nothing to a single game's clips; gone while searching from there too, so the search box stays put
   $('#sortLbl').textContent=SORTS[lib.sort][0];
   $$('#groupSeg button').forEach(b=>b.classList.toggle('on',b.dataset.g===lib.group));
   if(!S.loaded||!S.settings){tEl.innerHTML=`<div><h1>All clips</h1><div class="sub">Scanning your clip folders…</div></div>`;sc.innerHTML=loadingHTML();syncSel();return;}

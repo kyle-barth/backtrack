@@ -21,6 +21,7 @@ window.BT_NOTES = [
     { kind: 'improved', text: 'Exports start at the size you used last', more: 'Export a clip at 50 MB and the next one starts at 50 MB too. You can still change it in Settings.', go: '#settings-exports', goLabel: 'Open export settings', highlight: true },
     { kind: 'improved', text: 'Your library opens the way you left it', more: 'By game or By date, whichever you used last.' },
     { kind: 'improved', text: 'Next clip follows By date', more: 'With By date on, the editor’s Previous and Next buttons go through your clips by date instead of staying in one game.' },
+    { kind: 'improved', text: 'A tidier library', more: 'The By game / By date switch is gone from a single game’s page, where it did nothing.' },
     { kind: 'fixed', text: 'Deleting a clip can’t freeze the window any more', more: 'It could, very rarely, if the library was being refreshed at the same moment.' },
   ] },
   { version: '0.5.6', date: '2026-12-28', title: 'A bigger ultrawide preview', items: [
