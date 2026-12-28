@@ -15,6 +15,11 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.5.7', date: '2026-12-28', title: 'Remembers how you work', items: [
+    { kind: 'improved', text: 'Exports start at the size you used last', more: 'Export a clip at 50 MB and the next one starts at 50 MB too. You can still change it in Settings.', go: '#settings-exports', goLabel: 'Open export settings', highlight: true },
+    { kind: 'improved', text: 'Your library opens the way you left it', more: 'By game or By date, whichever you used last.' },
+    { kind: 'improved', text: 'Next clip follows By date', more: 'With By date on, the editor’s Previous and Next buttons go through your clips by date instead of staying in one game.' },
+  ] },
   { version: '0.5.6', date: '2026-12-28', title: 'A bigger ultrawide preview', items: [
     { kind: 'improved', text: 'Ultrawide clips fill the editor’s preview', more: 'The black bars above and below them are gone, so the video is bigger. Clips in other shapes, like 4:3, lose their bars too.', highlight: true },
     { kind: 'new', text: 'Reset a crop with one click', more: 'Once you’ve moved or resized a crop, a reset button next to its label puts it back in the centre at full height.' },

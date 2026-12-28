@@ -55,7 +55,7 @@ type ExportRecord = {
 type Settings = {
   clipDirs: string[];          // folders scanned for clips (default: %USERPROFILE%\Videos\SteelSeries Moments if it exists)
   exportDir: string;           // default: %USERPROFILE%\Videos\Backtrack\Exports
-  defaultPreset: "d20" | "d50" | "d500" | "orig" | "custom";  // default "d20"; a saved "d10" (the old free tier) becomes "d20"
+  defaultPreset: "d20" | "d50" | "d500" | "orig" | "custom";  // default "d20"; the UI saves each finished export's size here, so the next one starts at it; a saved "d10" (the old free tier) becomes "d20"
   customMb: number;            // default 25
   autoCopy: boolean;           // copy the exported file to the clipboard when done (default true)
   quickLen: number;            // seconds for "Quick send" (default 20)

@@ -246,7 +246,7 @@ async function copyText(s){
 }
 
 /* ================================================================== LIBRARY */
-const lib={filter:'all',q:'',sort:'new',group:'game',selView:null,prev:null,emptied:null};   // filter: all | fav | shared | <gameId> | sel (Review; prev = where Back goes)
+const lib={filter:'all',q:'',sort:'new',group:lsGet('bt.libGroup','game')==='date'?'date':'game',selView:null,prev:null,emptied:null};   // filter: all | fav | shared | <gameId> | sel (Review; prev = where Back goes)
 const SORTS={new:['Newest first',(a,b)=>b.recordedAt-a.recordedAt],old:['Oldest first',(a,b)=>a.recordedAt-b.recordedAt],long:['Longest',(a,b)=>b.duration-a.duration],big:['Largest',(a,b)=>b.sizeBytes-a.sizeBytes]};
 function renderSide(){
   // the items are rebuilt: a keyboard user on one stays on it
@@ -382,6 +382,13 @@ function bucketOf(ts){
   const back=(now.getFullYear()-d.getFullYear())*12+now.getMonth()-d.getMonth();
   return [3+back,MONTH[d.getMonth()]+(d.getFullYear()!==now.getFullYear()?' '+d.getFullYear():'')];
 }
+/* By date's groups in the order it shows them, each with its clips sorted (Previous / Next clip follow it too) */
+function dateGroups(){
+  const groups=new Map(),sorter=SORTS[lib.sort][1];
+  for(const c of S.clips){const [rank,label]=bucketOf(c.recordedAt);let b=groups.get(label);if(!b){b={rank,label,cs:[]};groups.set(label,b);}b.cs.push(c);}
+  for(const b of groups.values())b.cs.sort(sorter);
+  return [...groups.values()].sort((a,b)=>lib.sort==='old'?b.rank-a.rank:a.rank-b.rank);
+}
 function renderLibrary(keepScroll){
   for(const id of sel.ids)if(!S.byId[id]){sel.ids.delete(id);sel.failed.delete(id);sel.bulk.delete(id);}   // gone (trashed, moved, folder removed)
   for(const id of sel.pending)if(S.byId[id]){sel.ids.add(id);sel.pending.delete(id);}   // back from the Recycle Bin (Undo)
@@ -439,12 +446,10 @@ function renderLibrary(keepScroll){
         return `<section class="grp"><div class="grp-head">${gameIcon(g)}<h2>${esc(g.name)}</h2><span class="meta">${g.count} clip${g.count===1?'':'s'} · ${fmtTotal(g.bytes)}<span class="grp-n"></span></span>${grpSelHTML('g:'+g.id,g.count,g.name)}<button class="link" data-f="${esc(g.id)}">View all${ic('chev-r','xs')}</button></div>
           <div class="grid">${list.map(c=>cardHTML(c)).join('')}${g.count>3?moreTile(g,3):''}</div></section>`;}).join(''));
     } else {
-      const groups=new Map();
-      for(const c of S.clips){const [rank,label]=bucketOf(c.recordedAt);let b=groups.get(label);if(!b){b={rank,label,cs:[]};groups.set(label,b);}b.cs.push(c);}
       const items=[];
-      [...groups.values()].sort((a,b)=>lib.sort==='old'?b.rank-a.rank:a.rank-b.rank).forEach(b=>{grpMap.set('d:'+b.label,b.cs.map(c=>c.id));
+      dateGroups().forEach(b=>{grpMap.set('d:'+b.label,b.cs.map(c=>c.id));
         items.push({group:`<div class="grp-head"><h2>${b.label}</h2><span class="meta">${b.cs.length} clip${b.cs.length>1?'s':''}<span class="grp-n"></span></span>${grpSelHTML('d:'+b.label,b.cs.length,b.label)}</div>`});
-        b.cs.sort(sorter).forEach(c=>items.push({card:cardHTML(c,{showGame:true})}));});
+        b.cs.forEach(c=>items.push({card:cardHTML(c,{showGame:true})}));});
       feed(sc,items,{fill});
     }
   }
@@ -530,7 +535,7 @@ document.addEventListener('contextmenu',e=>{
   },'left',at);
 });
 $('#search').addEventListener('input',e=>{lib.q=e.target.value;renderLibrary();});
-$('#groupSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;lib.group=b.dataset.g;if(lib.filter!=='all')lib.filter='all';renderLibrary();});
+$('#groupSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;lib.group=b.dataset.g;lsSet('bt.libGroup',lib.group);if(lib.filter!=='all')lib.filter='all';renderLibrary();});
 $('#sortBtn').addEventListener('click',e=>openPop(e.currentTarget,Object.entries(SORTS).map(([k,v])=>({k,label:v[0],on:lib.sort===k})),it=>{lib.sort=it.k;renderLibrary();},'right'));
 
 async function toggleFav(c){
@@ -752,7 +757,7 @@ async function trashClip(c){
   const perm=res.chk.perm.length>0;
   cfBusy(perm?'Deleting…':'Moving…');
   const wasOpen=ed.clip&&ed.clip.id===c.id;let next=null;
-  if(wasOpen){const l=gameList(),i=l.indexOf(ed.clip);next=l[i+1]||l[i-1]||null;}
+  if(wasOpen){const l=navList(),i=l.indexOf(ed.clip);next=l[i+1]||l[i-1]||null;}
   try{
     if(perm){const r=await BT.trashClips([c.id],{permanent:true});if(r.failed.length)throw r.failed[0].error;}
     else await BT.trashClip(c.id);
@@ -1432,9 +1437,15 @@ $('#favBtn').addEventListener('click',()=>toggleFav(ed.clip));
 function syncFav(){const b=$('#favBtn'),f=!!(ed.clip&&ed.clip.fav);b.classList.toggle('on',f);$('use',b).setAttribute('href',f?'#i-star-f':'#i-star');b.style.color=f?'#f4c65a':'';b.dataset.tip=f?'Remove from Favourites':'Favourite';}
 $('#delBtn').addEventListener('click',()=>trashClip(ed.clip));
 $('#backLib').addEventListener('click',()=>{pause();go('library');});
-function gameList(){const g=ed.clip&&S.G[ed.clip.gameId];return g?g.clips:[];}
-$('#prevClip').addEventListener('click',()=>{const l=gameList(),i=l.indexOf(ed.clip);if(i>0)openClip(l[i-1]);});
-$('#nextClip').addEventListener('click',()=>{const l=gameList(),i=l.indexOf(ed.clip);if(i>=0&&i<l.length-1)openClip(l[i+1]);});
+/* what Previous / Next clip step through: every clip in By date's order when that's the view, else the clip's game
+   (By game, and a single game's page whichever is chosen) */
+function navList(){
+  if(!ed.clip)return [];
+  if(lib.group==='date'&&(lib.q.trim()||!S.G[lib.filter]))return dateGroups().flatMap(b=>b.cs);
+  const g=S.G[ed.clip.gameId];return g?g.clips:[];
+}
+$('#prevClip').addEventListener('click',()=>{const l=navList(),i=l.indexOf(ed.clip);if(i>0)openClip(l[i-1]);});
+$('#nextClip').addEventListener('click',()=>{const l=navList(),i=l.indexOf(ed.clip);if(i>=0&&i<l.length-1)openClip(l[i+1]);});
 
 function openClip(c){
   if(!c)return;
@@ -1468,7 +1479,7 @@ function syncClipChrome(){
   $('#cbTitle').textContent=`${c.game} — ${whenLabel(d)}`;$('#cbName').title=`${c.game} — ${whenLabel(d)}`;
   $('#mCreated').textContent=longDate(d);$('#mLen').textContent=fmtLen(c.duration);$('#mQual').textContent=qualLbl(c);$('#mSizeSrc').textContent=fmtMB(MBof(c.sizeBytes));
   $('#locLbl').textContent=shortPath(dir,26);$('#locBtn').dataset.tip=c.path;
-  const l=gameList(),i=l.indexOf(c);$('#cbCount').textContent=i>=0?`${i+1} of ${l.length}`:'';
+  const l=navList(),i=l.indexOf(c);$('#cbCount').textContent=i>=0?`${i+1} of ${l.length}`:'';
   $('#prevClip').style.opacity=i>0?1:.4;$('#nextClip').style.opacity=i>=0&&i<l.length-1?1:.4;
   // the 16:9 crop only for a clip wider than 16:9; the three options are then compact tiles in one row
   const wide=isWide(c);$('#coptWide').hidden=!wide;$('.canvas-opts').classList.toggle('three',wide);$('#coptOrigIc').className=wide?'uw':'ls';
@@ -1774,6 +1785,7 @@ function runExport(req){
     const c=S.byId[req.clipId];
     if(c){c.exports=[{path:res.path,sizeBytes:res.sizeBytes,preset:req.preset,width:res.width,height:res.height,fps:res.fps,at:Date.now()},...(c.exports||[])];if(ed.clip===c)renderActivity();}
     exp.result={req,res};exp.direct=false;
+    if(req.preset!==S.settings.defaultPreset)saveSettings({defaultPreset:req.preset});   // the next export starts at the size you used last
     go('export-done');
   },err=>{
     if(g!==exp.gen)return;exp.running=false;
@@ -1936,7 +1948,7 @@ function renderSettings(){
       (f.gone?`<button class="btn sm" data-fdel="${i}" aria-label="Remove ${esc(d)}">Remove</button>`:`<button class="btn sm" data-fopen="${i}" aria-label="Open ${esc(d)}">Open</button>`+(f.own?`<button class="icon-btn" disabled aria-hidden="true" style="visibility:hidden">${ic('x')}</button>`:`<button class="icon-btn" data-fdel="${i}" data-tip="Stop showing these clips" aria-label="Remove ${esc(d)}">${ic('x')}</button>`))+'</div>';}).join('')
     :`<div class="srow"><span class="src-ico" style="--c:var(--warn)">${ic('alert')}</span><div class="sl"><b>No clip folder yet</b><span>Add your SteelSeries Moments folder to see your clips</span></div></div>`,()=>$('#addFolder'));
   $$('[data-set="defpreset"] button').forEach(b=>b.classList.toggle('on',b.dataset.v===s.defaultPreset));
-  $('#defHint').textContent=s.defaultPreset==='custom'?`Custom · ${fmtNum(s.customMb)} MB`:DEF_HINT[s.defaultPreset]||'';
+  $('#defHint').textContent=`${s.defaultPreset==='custom'?`Custom · ${fmtNum(s.customMb)} MB`:DEF_HINT[s.defaultPreset]||''} · follows your last export`;
   const cm=$('#customMbSet');if(document.activeElement!==cm)cm.value=fmtNum(s.customMb);
   $('#customRow').classList.toggle('dim',s.defaultPreset!=='custom');
   $('#exWhere').textContent=shortPath(s.exportDir,44);$('#exWhere').title=s.exportDir;
