@@ -11,14 +11,15 @@
 //!
 //! v0.4.0 had Windows deliver frames at most at the clip's rate, which held back frames that came a little early: it
 //! repeated a fifth of frames from a game at 144 fps with vsync off, and its clips of Rocket League stuttered. Its
-//! pipeline is recorded too, for comparison (printed, not checked).
+//! pipeline is recorded too, for comparison (printed, not checked). Backtrack's own recorder (capture/) is held to the
+//! same as ffmpeg.
 //!
-//! They cover a monitor for about two minutes (without taking focus); close Backtrack first, as a second capture of
+//! They cover a monitor for about three minutes (without taking focus); close Backtrack first, as a second capture of
 //! the same monitor changes the results:
 //!   cargo test frame_rate -- --ignored --nocapture --test-threads=1
 //! BACKTRACK_TEST_MONITOR=<index> picks the monitor (default 0, the recorder's numbering).
 
-use super::colour_test::{monitors, wndproc};
+use super::colour_test::{monitors, own_job, wndproc};
 use super::*;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -197,11 +198,9 @@ struct Smoothness {
     drawn: f64,
 }
 
-/// Record `secs` s of the monitor with `src` and `rest` and the recorder's timing arguments while the window presents,
-/// and count repeated frames.
-fn record(tools: &Tools, src: &str, rest: &[String], (w, mon_w): (u32, u32), secs: u32, presents: &Presents, ts: &Path) -> Result<Smoothness, String> {
+/// Record `secs` s of the monitor into `ts` with ffmpeg: `src` and `rest`, and the recorder's timing arguments.
+fn record_with_ffmpeg(tools: &Tools, src: &str, rest: &[String], secs: u32, ts: &Path) -> Result<(), String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
-    let started = Instant::now();
     let rec = tools
         .recorder_cmd()
         .args(["-v", "error", "-y", "-thread_queue_size", "64", "-use_wallclock_as_timestamps", "1", "-itsoffset"])
@@ -214,10 +213,20 @@ fn record(tools: &Tools, src: &str, rest: &[String], (w, mon_w): (u32, u32), sec
         .arg(ts)
         .output()
         .unwrap();
-    let ended = Instant::now();
     if !rec.status.success() {
         return Err(format!("recording failed: {}", String::from_utf8_lossy(&rec.stderr).lines().next().unwrap_or("")));
     }
+    Ok(())
+}
+
+/// Record `secs` s of the monitor while the window presents, and count repeated frames.
+fn record(tools: &Tools, how: &How, (w, mon_w): (u32, u32), secs: u32, presents: &Presents, ts: &Path) -> Result<Smoothness, String> {
+    let started = Instant::now();
+    match how {
+        How::Ffmpeg(src, rest) => record_with_ffmpeg(tools, src, rest, secs, ts)?,
+        How::Own(job) => crate::capture::tests::record_to(&crate::capture::Job { t0: SystemTime::now(), ..job.clone() }, secs, ts)?,
+    }
+    let ended = Instant::now();
     // The counter's squares, scaled like the recording, each averaged to one grey value, read back as bits.
     let side = (SQUARE as u32 * w / mon_w).max(4);
     let crop = format!("crop={}:{side}:0:0,scale={BITS}:1:flags=area,format=gray", side * BITS as u32);
@@ -250,13 +259,21 @@ fn record(tools: &Tools, src: &str, rest: &[String], (w, mon_w): (u32, u32), sec
     })
 }
 
-/// One way to capture: a name, the capture source and the filter and encoder arguments.
-type Variant = (String, String, Vec<String>);
+/// One way to capture.
+enum How {
+    /// The capture source, and the filter and encoder arguments.
+    Ffmpeg(String, Vec<String>),
+    Own(crate::capture::Job),
+}
 
-/// The recorder's pipeline and, when it captures through Windows Graphics Capture, v0.4.0's for comparison.
+/// A name, how, and whether it has to be smooth (or is just there for comparison).
+type Variant = (&'static str, How, bool);
+
+/// The recorder's pipeline, Backtrack's own recorder and, when the first captures through Windows Graphics Capture,
+/// v0.4.0's for comparison.
 fn variants(encoder: &str, gfx: bool, monitor: u32, size: (u32, u32), scaled: bool) -> Vec<Variant> {
     let (src, rest) = video_pipeline(encoder, gfx, monitor, FPS, size, scaled);
-    let mut variants = vec![("recorder".to_string(), src.clone(), rest.clone())];
+    let mut variants = vec![("recorder", How::Ffmpeg(src.clone(), rest.clone()), true), ("own recorder", How::Own(own_job(monitor, size)), true)];
     let fast = format!("max_framerate={}", FPS * 4);
     if gfx && src.contains(&fast) {
         let mut r = rest;
@@ -264,13 +281,13 @@ fn variants(encoder: &str, gfx: bool, monitor: u32, size: (u32, u32), scaled: bo
         // v0.4.0 took Windows' frames as they came: no picking before hwdownload and no fps after it.
         let after = r[vf].split_once("hwdownload,").expect("hwdownload").1.replacen(&format!("fps={FPS},"), "", 1);
         r[vf] = format!("hwdownload,{after}");
-        variants.push(("v0.4.0".to_string(), src.replacen(&fast, &format!("max_framerate={FPS}"), 1), r));
+        variants.push(("v0.4.0", How::Ffmpeg(src.replacen(&fast, &format!("max_framerate={FPS}"), 1), r), false));
     }
     variants
 }
 
-/// Record with each variant while the window presents at `pace`; print how each did and return the recorder's
-/// failure, if any.
+/// Record with each variant while the window presents at `pace`; print how each did and return the recorders'
+/// failures, if any.
 fn check(tools: &Tools, variants: &[Variant], (hmon, rect): (isize, RECT), sizes: (u32, u32), pace: Pace, secs: u32, dir: &Path) -> Option<String> {
     let stop = Arc::new(AtomicBool::new(false));
     let presents: Presents = Arc::default();
@@ -281,30 +298,30 @@ fn check(tools: &Tools, variants: &[Variant], (hmon, rect): (isize, RECT), sizes
         Pace::Fps(_) => "vsync off".into(),
         Pace::Loaded(copies) => format!("vsync off, GPU busy with {copies} copies a frame"),
     };
-    let mut failure = None;
-    for (i, (name, src, rest)) in variants.iter().enumerate() {
-        match record(tools, src, rest, sizes, secs, &presents, &dir.join(format!("{i}.ts"))) {
+    let mut failures = Vec::new();
+    for (i, (name, how, counts)) in variants.iter().enumerate() {
+        match record(tools, how, sizes, secs, &presents, &dir.join(format!("{i}.ts"))) {
             Ok(s) => {
                 let ok = s.repeats <= s.unavoidable + SLACK;
                 println!(
                     "  {} window drawing {:.0} fps ({what}): {name}: {:.1}% repeats ({:.1}% unavoidable), longest freeze {} frames",
                     if ok { "ok  " } else { "FAIL" }, s.drawn, s.repeats, s.unavoidable, s.longest
                 );
-                if !ok && i == 0 {
-                    failure = Some(format!("drawing {:.0} fps ({what}): {:.1}% of frames repeat, {:.1}% unavoidable", s.drawn, s.repeats, s.unavoidable));
+                if !ok && *counts {
+                    failures.push(format!("{name}, drawing {:.0} fps ({what}): {:.1}% of frames repeat, {:.1}% unavoidable", s.drawn, s.repeats, s.unavoidable));
                 }
             }
             Err(e) => {
                 println!("  FAIL {name}: {e}");
-                if i == 0 {
-                    failure = Some(e);
+                if *counts {
+                    failures.push(format!("{name}: {e}"));
                 }
             }
         }
     }
     stop.store(true, Ordering::SeqCst);
     window.join().unwrap().expect("test window");
-    failure
+    (!failures.is_empty()).then(|| failures.join("\n"))
 }
 
 /// What both tests need.

@@ -752,7 +752,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .facts dd .off{color:var(--text-3);font-weight:500}
 
 /* =========================================================
-   Settings · six topics, one short page each
+   Settings · seven topics, one short page each
    The nav lists the topics (with anything that needs attention); each page is a single calm column of
    grouped rows. Find a setting (Ctrl+K) jumps straight to any row.
    ========================================================= */
@@ -845,6 +845,8 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .xlink{padding:0;border-radius:3px;font:inherit;font-weight:600;color:var(--text-2);text-decoration:underline;text-decoration-color:var(--line-3);text-underline-offset:2px;transition:color .12s}
 .xlink:hover{color:var(--text-1);text-decoration-color:var(--text-3)}
 .sg-note b{color:var(--text-2);font-weight:600}
+.xp-warn{margin-bottom:26px}
+.xp-warn .ct{line-height:1.5}
 .about-row .logo{width:32px;height:32px;flex:none}
 .keys{display:flex;align-items:center;gap:4px;height:34px;padding:0 6px 0 8px;border-radius:var(--r-md);background:var(--bg-1);border:1px solid var(--line-2);transition:border-color .12s;flex:none}
 .keys:hover{border-color:var(--line-3)}
@@ -1353,6 +1355,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   <symbol id="i-drive" viewBox="0 0 24 24"><path d="M4.5 13.5L7 5.5A1.5 1.5 0 0 1 8.4 4.5h7.2A1.5 1.5 0 0 1 17 5.5l2.5 8"/><rect x="3" y="13.5" width="18" height="6.5" rx="2"/><path d="M7 16.75h4"/><circle cx="17" cy="16.75" r="1" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.5h8"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8"/><path d="M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9.5 3.5v6L4.6 17.8a1.8 1.8 0 0 0 1.6 2.7h11.6a1.8 1.8 0 0 0 1.6-2.7L14.5 9.5v-6"/><path d="M8 3.5h8M7.3 14.5h9.4"/></symbol>
   <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M12 16.5V20M8.5 20h7"/></symbol>
   <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13.5" height="12" rx="2.5"/><path d="M16 10.5l5.5-3.5v10L16 13.5z"/></symbol>
@@ -1584,7 +1587,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   </section>
 
   <!-- ============ SETTINGS ============ -->
-  <!-- Six topics, one short page each. The nav shows the topic you're on and anything that needs attention
+  <!-- Seven topics, one short page each. The nav shows the topic you're on and anything that needs attention
        (app.js renderSetNav); "Find a setting" (Ctrl+K) searches every row and jumps to it. -->
   <section class="screen set" data-screen="settings" hidden>
     <nav class="set-nav" aria-label="Settings">
@@ -1598,6 +1601,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
         <button class="sn" data-page="exports" tabindex="-1" data-find="export share sharing"><svg class="i"><use href="#i-upload"/></svg><span class="sn-t">Exports</span><span class="sn-st warn" id="snEx"></span></button>
         <button class="sn" data-page="folders" tabindex="-1" data-find="folder storage disk space"><svg class="i"><use href="#i-folder"/></svg><span class="sn-t">Folders</span><span class="sn-st warn" id="snFo"></span></button>
         <button class="sn" data-page="app" tabindex="-1" data-find="startup start windows update updates"><svg class="i"><use href="#i-power"/></svg><span class="sn-t">Startup &amp; updates</span></button>
+        <button class="sn" data-page="experimental" tabindex="-1" data-find="experimental experiments testing beta labs unfinished"><svg class="i"><use href="#i-flask"/></svg><span class="sn-t">Experimental</span><span class="sn-st" id="snXp"></span></button>
       </div>
       <div class="find-list" id="setFindList" role="listbox" aria-label="Matching settings" hidden></div>
       <div class="set-foot"><svg class="i xs"><use href="#i-check-c"/></svg>Changes save as you make them</div>
@@ -1717,6 +1721,19 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
             <div class="srow" data-find="update automatically auto updates github new version"><div class="sl"><b>Update automatically</b><span>When it starts, Backtrack installs a newer version from GitHub, if there is one</span></div><button class="switch" role="switch" aria-checked="true" aria-label="Update automatically" data-rsw="autoUpdate"></button></div>
             <div class="srow about-row" data-find="about backtrack" data-alias="version" data-label="About Backtrack"><svg class="logo"><use href="#logo"/></svg><div class="sl" id="setFoot"><b>Backtrack</b></div><button class="btn sm" id="setNotes" aria-haspopup="dialog" aria-expanded="false" data-label="What’s new" data-find="what’s new whats new release notes patch notes changelog changes updated update new version" data-findopen>What’s new</button></div>
           </div>
+        </section>
+      </div>
+
+      <!-- Experimental: unfinished features, off unless someone turns them on. Always the last page; the warning comes first -->
+      <div class="set-page" data-page="experimental" role="region" aria-labelledby="h-experimental" hidden>
+        <header class="pg-head"><h2 id="h-experimental" tabindex="-1">Experimental</h2><p>Features we’re still working on.</p></header>
+        <div class="callout warn xp-warn" role="note"><svg class="i"><use href="#i-alert"/></svg><div class="ct"><b>These are here for testing</b>We don’t recommend turning them on unless you’re working on one of them, or really know what you’re doing. They aren’t finished: they can fail, cost you a clip, or be removed again.</div></div>
+        <section class="sgrp" id="s-own-recorder" aria-labelledby="h-xprec">
+          <h3 class="sg-h" id="h-xprec">Screen recording</h3>
+          <div class="scard">
+            <div class="srow" data-find="own custom native screen recorder recording capture ffmpeg amd nvidia intel gpu experimental"><div class="sl"><b>Backtrack’s own screen recorder</b><span>Records your screen without FFmpeg, on AMD, NVIDIA and Intel graphics cards. So far it’s only been tested on AMD.</span><span id="ownState"></span></div><button class="switch" role="switch" aria-checked="false" aria-label="Backtrack’s own screen recorder" data-rsw="ownRecorder"></button></div>
+          </div>
+          <p class="sg-note">Turning it on or off restarts the replay buffer, so save what you want to keep first. If it can’t record on this PC, FFmpeg takes over. Saving, editing and exporting always use FFmpeg.</p>
         </section>
       </div>
     </main>

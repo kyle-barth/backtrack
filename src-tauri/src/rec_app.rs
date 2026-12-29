@@ -52,7 +52,7 @@ pub fn monitors(app: &AppHandle) -> Vec<MonitorInfo> {
 }
 
 /// The device name of the monitor at `index` in [`monitors`]' numbering (main one first, else the first), if any.
-fn device_at(layout: &[winutil::MonitorSlot], index: u32) -> Option<String> {
+pub(crate) fn device_at(layout: &[winutil::MonitorSlot], index: u32) -> Option<String> {
     let mut ms: Vec<&winutil::MonitorSlot> = layout.iter().collect();
     ms.sort_by_key(|m| !m.primary);
     ms.get(index as usize).or(ms.first()).map(|m| m.device.clone())
@@ -574,6 +574,9 @@ pub fn apply_settings(app: &AppHandle, old: &RecorderSettings, new: &RecorderSet
             util::log("warn", &format!("start with Windows: {e}"));
         }
     }
+    if old.own_recorder != new.own_recorder {
+        app.state::<Arc<AppState>>().recorder.retry_own();
+    }
     let running = app.state::<Arc<AppState>>().recorder.is_running();
     if new.enabled && (!running || old.pipeline_key() != new.pipeline_key()) {
         start_recorder(app);
@@ -662,7 +665,8 @@ mod tests {
     fn status(state: &str, filled: f64, level: f32) -> RecorderStatus {
         RecorderStatus {
             state: state.into(), error: None, buffer_secs: 120, filled_secs: filled, memory_mb: filled * 3.0,
-            encoder: "AMD AMF".into(), width: 1920, height: 1080, fps: 60, full_size: false, game: Some("Rocket League".into()),
+            encoder: "AMD AMF".into(), width: 1920, height: 1080, fps: 60, full_size: false,
+            own_recorder: false, own_recorder_error: None, game: Some("Rocket League".into()),
             mic_muted: false,
             tracks: vec![TrackStatus { name: "Game".into(), source: "Game".into(), level, active: true }],
             hotkeys: vec![], last_saved: None,

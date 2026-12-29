@@ -6,7 +6,9 @@
 //! AMD's capture once handed RGBA game frames on labelled as BGRA, which swapped red and blue and made clips look
 //! blue; and a clip whose stream doesn't say it's full range plays too dark.
 //!
-//! It covers a monitor for about 10 s (without taking focus):
+//! Backtrack's own recorder (capture/) has to pass it too.
+//!
+//! It covers a monitor for about 20 s (without taking focus):
 //!   cargo test colour -- --ignored --nocapture
 //! BACKTRACK_TEST_MONITOR=<index> picks the monitor (default 0, the recorder's numbering);
 //! BACKTRACK_TEST_CAPTURE=vsrc_amf tries AMD's old capture instead.
@@ -113,15 +115,25 @@ fn show_swatches(monitor: isize, r: RECT, format: DXGI_FORMAT, stop: Arc<AtomicB
     })
 }
 
-/// Record 2 s of the monitor at `(w, h)` with the recorder's pipeline and return the swatches' average colours in
-/// the clip, or why recording failed.
+/// Backtrack's own recorder (capture/), silent, on monitor `index`.
+pub(super) fn own_job(index: u32, (width, height): (u32, u32)) -> crate::capture::Job {
+    let monitor = crate::rec_app::device_at(&crate::winutil::monitor_layout(), index).expect("a monitor");
+    crate::capture::Job { monitor, width, height, fps: 60, bitrate_mbps: 20, encoder: "auto".into(), t0: SystemTime::now(), audio: vec![] }
+}
+
+/// Record 2 s of the monitor at `(w, h)` with the recorder's pipeline (`encoder` "own": with Backtrack's own recorder)
+/// and return the swatches' average colours in the clip, or why recording failed.
 fn record_swatches(tools: &Tools, encoder: &str, gfx: bool, monitor: u32, native: (u32, u32), (w, h): (u32, u32), out: &Path) -> Result<Vec<[i32; 3]>, String> {
-    let (src, rest) = video_pipeline(encoder, gfx, monitor, 60, (w, h), (w, h) != native);
-    // Like the recorder: MPEG-TS out of ffmpeg, then a saved clip is a stream copy of that into MP4.
+    // Like the recorder: MPEG-TS, then a saved clip is a stream copy of that into MP4.
     let ts = out.with_extension("ts");
-    let rec = tools.recorder_cmd().args(["-v", "error", "-y", "-f", "lavfi", "-i"]).arg(&src).args(&rest).args(["-b:v", "20M", "-t", "2", "-f", "mpegts"]).arg(&ts).output().unwrap();
-    if !rec.status.success() {
-        return Err(format!("recording failed: {}", String::from_utf8_lossy(&rec.stderr).lines().next().unwrap_or("")));
+    if encoder == "own" {
+        crate::capture::tests::record_to(&own_job(monitor, (w, h)), 2, &ts)?;
+    } else {
+        let (src, rest) = video_pipeline(encoder, gfx, monitor, 60, (w, h), (w, h) != native);
+        let rec = tools.recorder_cmd().args(["-v", "error", "-y", "-f", "lavfi", "-i"]).arg(&src).args(&rest).args(["-b:v", "20M", "-t", "2", "-f", "mpegts"]).arg(&ts).output().unwrap();
+        if !rec.status.success() {
+            return Err(format!("recording failed: {}", String::from_utf8_lossy(&rec.stderr).lines().next().unwrap_or("")));
+        }
     }
     let save = tools.ffmpeg_cmd().args(["-v", "error", "-y", "-f", "mpegts", "-i"]).arg(&ts).args(["-map", "0:v:0", "-c", "copy", "-movflags", "+faststart"]).arg(out).output().unwrap();
     if !save.status.success() {
@@ -170,11 +182,12 @@ fn colour_recording_matches_the_screen() {
         let stop = Arc::new(AtomicBool::new(false));
         let window = show_swatches(hmon, rect, format, stop.clone());
         std::thread::sleep(Duration::from_millis(1500));
-        for res in [1080, 0] {
+        for (res, encoder) in [(1080, encoder.as_str()), (0, encoder.as_str()), (1080, "own"), (0, "own")] {
             let (w, h) = output_dims(native.0, native.1, res);
-            let gfx = std::env::var("BACKTRACK_TEST_CAPTURE").as_deref() != Ok("vsrc_amf") && windows_capture(&tools, &encoder, (w, h) != native);
-            println!("{w}x{h}: {}", if gfx { "Windows Graphics Capture" } else { "encoder's own capture" });
-            let got = match record_swatches(&tools, &encoder, gfx, index as u32, native, (w, h), &dir.join(format!("{res}.mp4"))) {
+            let own = encoder == "own";
+            let gfx = !own && std::env::var("BACKTRACK_TEST_CAPTURE").as_deref() != Ok("vsrc_amf") && windows_capture(&tools, encoder, (w, h) != native);
+            println!("{w}x{h}: {}", if own { "Backtrack's own recorder" } else if gfx { "Windows Graphics Capture" } else { "encoder's own capture" });
+            let got = match record_swatches(&tools, encoder, gfx, index as u32, native, (w, h), &dir.join(format!("{res}.mp4"))) {
                 Ok(got) => got,
                 Err(e) => {
                     println!("FAIL {fname}, {w}x{h}: {e}");

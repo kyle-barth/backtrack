@@ -2,6 +2,7 @@
 //!
 //! One long-running ffmpeg process captures the monitor on the GPU, encodes it with the GPU's hardware
 //! encoder, mixes in the three audio pipes (see audio.rs) as AAC, and writes an MPEG-TS stream to stdout.
+//! (Or Backtrack's own recorder does, the same way: capture/, an experimental setting.)
 //! We keep that stream in RAM as a ring of chunks that each start at a video keyframe, dropping chunks
 //! older than the buffer length. Saving writes the last N seconds back through ffmpeg (stream copy, no
 //! re-encode) into an .mp4 that looks like a GG clip to the library: Game / Chat / Mic audio tracks plus
@@ -13,7 +14,7 @@ use crate::settings::RecorderSettings;
 use crate::util;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -64,6 +65,10 @@ pub struct RecorderStatus {
     pub fps: u32,
     /// The chosen resolution couldn't be recorded, so it's the monitor's own (see no_gpu_scale).
     pub full_size: bool,
+    /// Backtrack's own recorder is the one recording, not ffmpeg.
+    pub own_recorder: bool,
+    /// Why ffmpeg is recording although Backtrack's own recorder is turned on.
+    pub own_recorder_error: Option<String>,
     pub game: Option<String>,
     pub mic_muted: bool,
     pub tracks: Vec<TrackStatus>,
@@ -214,6 +219,8 @@ impl Ring {
 struct Session {
     id: u64,
     child: Option<Child>,
+    /// Which recorder it is, for the log.
+    who: &'static str,
     audio: Arc<Audio>,
     stopping: Arc<AtomicBool>,
     /// The end of what ffmpeg printed (only errors), logged when it stops.
@@ -251,6 +258,11 @@ pub struct Recorder {
     gpu_reset: AtomicBool,
     /// The video stopped while the audio carried on (see VIDEO_GONE_SECS), so ffmpeg was stopped on purpose.
     video_gone: AtomicBool,
+    /// Backtrack's own recorder: whether it's the one running, whether it has ever worked since it was turned on, and
+    /// if it was given up on (ffmpeg records until Backtrack restarts, or it's turned on again), why.
+    own: AtomicBool,
+    own_worked: AtomicBool,
+    own_failed: Mutex<Option<String>>,
     /// Something to tell someone who may be in a game (kind, title, line), taken by rec_app for the corner pop-up.
     notice: Mutex<Option<(String, String, String)>>,
 }
@@ -260,6 +272,19 @@ pub struct Recorder {
 pub(crate) fn retry_delay(failures: u32) -> Option<std::time::Duration> {
     const SECS: [u64; 8] = [2, 5, 10, 20, 30, 60, 60, 60];
     SECS.get(failures as usize).map(|s| std::time::Duration::from_secs(*s))
+}
+
+/// Whether to give up on Backtrack's own recorder, and let ffmpeg record, now that it stopped: at once if it has never
+/// worked here, or when it has but restarting it didn't help, `failures` times in a row. What would have stopped ffmpeg
+/// too doesn't count, or gets it more tries. `said`: its last words. `monitor`: whether its monitor is there.
+fn give_up_on_own(worked: bool, failures: u32, gpu_reset: bool, said: &str, monitor: bool) -> bool {
+    use crate::capture::{CLOCK_CHANGED, DRIVER_RESET, MONITOR_GONE, NO_CARD};
+    if said.contains(CLOCK_CHANGED) || said.contains(MONITOR_GONE) && !monitor {
+        return false;
+    }
+    // A driver that crashed or is being updated can be away for a while. But if it crashes every time, it's us.
+    let driver = gpu_reset || said.contains(DRIVER_RESET) || worked && said.contains(NO_CARD);
+    failures >= if driver { 5 } else if worked { 2 } else { 0 }
 }
 
 /// A recorder that ran at least this long before stopping was working: its restarts start counting afresh.
@@ -474,6 +499,9 @@ impl Recorder {
             troubled: AtomicBool::new(false),
             gpu_reset: AtomicBool::new(false),
             video_gone: AtomicBool::new(false),
+            own: AtomicBool::new(false),
+            own_worked: AtomicBool::new(false),
+            own_failed: Mutex::new(None),
             notice: Mutex::new(None),
         })
     }
@@ -511,6 +539,12 @@ impl Recorder {
         true
     }
 
+    /// Give Backtrack's own recorder a fresh chance: it was turned off or on.
+    pub fn retry_own(&self) {
+        self.own_worked.store(false, Ordering::SeqCst);
+        *self.own_failed.lock().unwrap() = None;
+    }
+
     pub fn state(&self) -> String {
         self.state.lock().unwrap().0.clone()
     }
@@ -536,12 +570,21 @@ impl Recorder {
         *self.cfg.lock().unwrap() = cfg.clone();
         on_change();
 
-        let encoder = if cfg.encoder == "auto" { detect_encoder(tools) } else { cfg.encoder.clone() };
+        // The CPU encoder is ffmpeg's.
+        let own = cfg.own_recorder && cfg.encoder != "x264" && self.own_failed.lock().unwrap().is_none();
+        self.own.store(own, Ordering::SeqCst);
+        let encoder = if own {
+            "own".to_string()
+        } else if cfg.encoder == "auto" {
+            detect_encoder(tools)
+        } else {
+            cfg.encoder.clone()
+        };
         let native = (even(mon.0.max(2) as f64), even(mon.1.max(2) as f64));
         let (mut w, mut h) = output_dims(mon.0.max(2), mon.1.max(2), cfg.resolution);
         let fps = cfg.fps;
         // Once the GPU scaler has refused a game's frames, record at the monitor's own size (see the restart below).
-        if encoder != "x264" && self.no_gpu_scale.load(Ordering::SeqCst) {
+        if !own && encoder != "x264" && self.no_gpu_scale.load(Ordering::SeqCst) {
             (w, h) = native;
         }
         *self.dims.lock().unwrap() = (w, h, fps);
@@ -549,6 +592,8 @@ impl Recorder {
         *self.encoder_desc.lock().unwrap() = match encoder.as_str() {
             "amf" => format!("AMD AMF · {}", if gpu.is_empty() { "GPU".into() } else { gpu }),
             "nvenc" => format!("NVIDIA NVENC · {}", if gpu.is_empty() { "GPU".into() } else { gpu }),
+            // Says so itself, once it has picked one (below).
+            "own" => "Backtrack's own recorder".into(),
             _ => "CPU (x264)".into(),
         };
 
@@ -584,8 +629,8 @@ impl Recorder {
         args.extend(["-thread_queue_size", "64", "-use_wallclock_as_timestamps", "1", "-itsoffset"].map(s));
         args.push(format!("-{t0_wall:.6}"));
         args.extend(["-f", "lavfi", "-i"].map(s));
-        let scaled = (w, h) != native;
-        let gfx = windows_capture(tools, &encoder, scaled);
+        let scaled = !own && (w, h) != native;
+        let gfx = !own && windows_capture(tools, &encoder, scaled);
         let (src, rest) = video_pipeline(&encoder, gfx, cfg.monitor, fps, (w, h), scaled);
         args.push(src);
         args.extend(["-map", "3:v:0"].map(s));
@@ -598,41 +643,64 @@ impl Recorder {
         args.extend(["-copyts", "-f", "mpegts", "pipe:1"].map(s));
 
         util::log("info", &format!("recorder: {} {}x{}@{} {}Mbps monitor {}", encoder, w, h, fps, b, cfg.monitor));
-        let mut child = tools
-            .recorder_cmd()
-            .args(&args)
+        let who = if own { "Backtrack's recorder" } else { "ffmpeg" };
+        let monitor = crate::rec_app::device_at(&crate::winutil::monitor_layout(), cfg.monitor).unwrap_or_default();
+        let mut cmd = if own {
+            crate::capture::command(&crate::capture::Job {
+                monitor: monitor.clone(),
+                width: w,
+                height: h,
+                fps,
+                bitrate_mbps: b,
+                encoder: cfg.encoder.clone(),
+                t0,
+                audio: audio.pipe_names.clone(),
+            })
+        } else {
+            let mut c = tools.recorder_cmd();
+            c.args(&args);
+            c
+        };
+        let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
                 audio.shutdown();
-                format!("Couldn't start ffmpeg: {e}")
+                format!("Couldn't start {who}: {e}")
             })?;
         let cap = crate::winutil::MemoryCap::new(&child, FFMPEG_MEMORY_CAP)
-            .map_err(|e| util::log("warn", &format!("recorder: no memory limit for ffmpeg: {e}")))
+            .map_err(|e| util::log("warn", &format!("recorder: no memory limit for {who}: {e}")))
             .ok();
         let stdout = child.stdout.take().unwrap();
-        let mut stderr = child.stderr.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
         let stopping = Arc::new(AtomicBool::new(false));
         let err_tail = Arc::new(Mutex::new(String::new()));
         let tail2 = err_tail.clone();
         *self.session.lock().unwrap() =
-            Some(Session { id, child: Some(child), audio: audio.clone(), stopping: stopping.clone(), err_tail: err_tail.clone(), cap });
+            Some(Session { id, child: Some(child), who, audio: audio.clone(), stopping: stopping.clone(), err_tail: err_tail.clone(), cap });
         *self.started_at.lock().unwrap() = Some(Instant::now());
 
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            loop {
-                match stderr.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let mut t = tail2.lock().unwrap();
-                        t.push_str(&String::from_utf8_lossy(&buf[..n]));
-                        if t.len() > 4000 {
-                            let cut = t.len() - 2000;
-                            *t = t[cut..].to_string();
-                        }
+        let me = self.clone();
+        let errors = std::thread::spawn(move || {
+            let mut stderr = std::io::BufReader::new(stderr);
+            let mut line = Vec::new();
+            while stderr.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&line).into_owned();
+                line.clear();
+                // Our own recorder says what it's recording with; everything else is an error.
+                if let Some(with) = text.strip_prefix(crate::capture::READY) {
+                    util::log("info", &format!("recorder: {who} is running ({})", with.trim()));
+                    if me.session.lock().unwrap().as_ref().is_some_and(|s| s.id == id) {
+                        *me.encoder_desc.lock().unwrap() = with.trim().to_string();
                     }
+                    continue;
+                }
+                let mut t = tail2.lock().unwrap();
+                t.push_str(&text);
+                if t.len() > 4000 {
+                    let cut = (t.len() - 2000..).find(|i| t.is_char_boundary(*i)).unwrap_or(0);
+                    t.drain(..cut);
                 }
             }
         });
@@ -644,7 +712,8 @@ impl Recorder {
             .name("ts-reader".into())
             .spawn(move || {
                 me.read_stream(stdout, &on_change);
-                // ffmpeg ended.
+                // ffmpeg ended. Its last words may still be on their way.
+                let _ = errors.join();
                 audio.shutdown();
                 if stopping.load(Ordering::SeqCst) {
                     return;
@@ -653,15 +722,15 @@ impl Recorder {
                 let video_gone = me.video_gone.swap(false, Ordering::SeqCst);
                 // Taken, so the restart's halt doesn't log it a second time.
                 let tail = std::mem::take(&mut *err_tail.lock().unwrap());
-                let last = tail.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("ffmpeg stopped").to_string();
+                let last = tail.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or(&format!("{who} stopped")).to_string();
                 let peak = me.session.lock().unwrap().as_ref().and_then(|s| s.cap.as_ref()).map(|c| c.peak_mb()).unwrap_or(0);
                 if tail.contains("Cannot allocate memory") {
-                    util::log("error", &format!("recorder: ffmpeg reached its memory limit ({peak} MB), restarting{}", said(&tail)));
+                    util::log("error", &format!("recorder: {who} reached its memory limit ({peak} MB), restarting{}", said(&tail)));
                 } else if video_gone {
                     util::log("warn", &format!("recorder: the video stopped but the audio carried on (its monitor switched off or unplugged?), restarting{}", said(&tail)));
                 } else {
                     let why = if gpu_reset { " (graphics driver reset)" } else { "" };
-                    util::log("error", &format!("recorder stopped unexpectedly{why} (ffmpeg peaked at {peak} MB){}", said(&tail)));
+                    util::log("error", &format!("recorder stopped unexpectedly{why} ({who} peaked at {peak} MB){}", said(&tail)));
                 }
                 let current = |me: &Recorder| me.session.lock().unwrap().as_ref().map(|s| s.id) == Some(id);
                 if !current(&me) {
@@ -672,7 +741,22 @@ impl Recorder {
                 // encoder itself takes them, so carry on at the monitor's own size, straight away.
                 // NVENC has another way to resize, so it tries that first.
                 let scaler_failed = scaled && (tail.contains("vpp_amf") || tail.contains("scale_d3d11"));
-                let delay = if scaler_failed && tail.contains("scale_d3d11") && gfx_capture(&tools2, "h264_nvenc") {
+                // One that had been running a while was working (a display mode change, say, stops it): restarts
+                // count afresh.
+                if me.started_at.lock().unwrap().is_some_and(|t| t.elapsed().as_secs() >= RAN_FINE_SECS) {
+                    me.failures.store(0, Ordering::SeqCst);
+                }
+                let own_broken = own && {
+                    let there = crate::winutil::monitor_layout().iter().any(|m| m.device == monitor);
+                    give_up_on_own(me.own_worked.load(Ordering::SeqCst), me.failures.load(Ordering::SeqCst), gpu_reset, &tail, there)
+                };
+                let delay = if own_broken {
+                    util::log("warn", "recorder: Backtrack's own recorder doesn't work here, using ffmpeg until Backtrack restarts");
+                    *me.own_failed.lock().unwrap() = Some(last.clone());
+                    me.failures.store(0, Ordering::SeqCst);
+                    me.set_notice("warn", "Recording with FFmpeg", "Backtrack's own recorder didn't work · see Settings > Experimental");
+                    Some(std::time::Duration::ZERO)
+                } else if scaler_failed && tail.contains("scale_d3d11") && gfx_capture(&tools2, "h264_nvenc") {
                     *D3D11_SCALES.lock().unwrap() = Some(false);
                     util::log("warn", "recorder: scale_d3d11 failed, resizing through Windows Graphics Capture until Backtrack restarts");
                     Some(std::time::Duration::ZERO)
@@ -681,12 +765,8 @@ impl Recorder {
                     util::log("warn", "recorder: the GPU scaler refused the game's frames, recording at the monitor's own size until Backtrack restarts");
                     Some(std::time::Duration::ZERO)
                 } else {
-                    // One that had been running a while was working (a display mode change, say, stops it): restarts
-                    // count afresh. Restarts that don't last count up, with longer and longer waits (a crashed
-                    // graphics driver takes a while to come back), and then give up.
-                    if me.started_at.lock().unwrap().is_some_and(|t| t.elapsed().as_secs() >= RAN_FINE_SECS) {
-                        me.failures.store(0, Ordering::SeqCst);
-                    }
+                    // Restarts that don't last count up, with longer and longer waits (a crashed graphics driver
+                    // takes a while to come back), and then give up.
                     let failures = me.failures.fetch_add(1, Ordering::SeqCst);
                     // Say so when it's worth knowing about (someone may be mid-game): the driver crashed, or a
                     // restart didn't hold. One quick restart after a hiccup stays quiet, as it always has.
@@ -753,6 +833,9 @@ impl Recorder {
             }
             if has_chunk && !announced {
                 announced = true;
+                if self.own.load(Ordering::SeqCst) {
+                    self.own_worked.store(true, Ordering::SeqCst);
+                }
                 self.set_state("on", None);
                 util::log("info", "replay buffer running");
                 if self.troubled.swap(false, Ordering::SeqCst) {
@@ -787,9 +870,9 @@ impl Recorder {
             let tail = s.err_tail.lock().unwrap().clone();
             let peak = s.cap.as_ref().map(|c| c.peak_mb()).unwrap_or(0);
             if !tail.trim().is_empty() {
-                util::log("warn", &format!("recorder stopped (ffmpeg peaked at {peak} MB); ffmpeg had said{}", said(&tail)));
+                util::log("warn", &format!("recorder stopped ({} peaked at {peak} MB); it had said{}", s.who, said(&tail)));
             } else {
-                util::log("info", &format!("recorder stopped (ffmpeg peaked at {peak} MB)"));
+                util::log("info", &format!("recorder stopped ({} peaked at {peak} MB)", s.who));
             }
         }
         let mut ring = self.ring.lock().unwrap();
@@ -815,6 +898,7 @@ impl Recorder {
             (r.filled_secs().min(cfg.buffer_secs as f64), (r.bytes + r.cur.len()) as f64 / 1e6)
         };
         let (w, h, fps) = *self.dims.lock().unwrap();
+        let own_recorder = self.own.load(Ordering::SeqCst) && state != "off";
         let tracks = match self.session.lock().unwrap().as_ref() {
             Some(s) => s
                 .audio
@@ -835,6 +919,8 @@ impl Recorder {
             height: h,
             fps,
             full_size: cfg.resolution != 0 && cfg.resolution < w.min(h),
+            own_recorder,
+            own_recorder_error: self.own_failed.lock().unwrap().clone(),
             game: self.game.lock().unwrap().clone(),
             mic_muted: self.mic_muted.load(Ordering::Relaxed),
             tracks,
@@ -1240,6 +1326,125 @@ mod tests {
         let out = tools.ffmpeg_cmd().args(["-v", "error", "-f", "lavfi", "-i", &src, "-vf", filters(&rest).unwrap(), "-frames:v", "5", "-f", "null", "-"]).output().unwrap();
         println!("scale_d3d11 {}", if works { "works: NVENC resizes on the GPU" } else { "is broken: NVENC resizes through Windows" });
         assert_eq!(out.status.success(), works, "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Backtrack's own recorder gets one go on a PC where it has never worked. Where it has, it's restarted like ffmpeg
+    /// is, and only given up on when that doesn't help.
+    #[test]
+    fn our_own_recorder_makes_way_for_ffmpeg_when_it_doesnt_work() {
+        use crate::capture::{CLOCK_CHANGED, DRIVER_RESET, MONITOR_GONE, NO_CARD};
+        // How many restarts in a row it takes, if it ever happens.
+        let after = |worked, gpu_reset, said: &str, monitor| (0..50).find(|n| give_up_on_own(worked, *n, gpu_reset, said, monitor));
+        assert_eq!(after(false, false, "This card can't encode", true), Some(0));
+        assert_eq!(after(true, false, "It stopped", true), Some(2));
+        // Not its fault: ffmpeg wouldn't do any better.
+        assert_eq!(after(true, false, MONITOR_GONE, false), None);
+        assert_eq!(after(false, false, CLOCK_CHANGED, true), None);
+        // Windows has the monitor, but no graphics card does (no driver, a virtual PC): ffmpeg has other ways.
+        assert_eq!(after(false, false, MONITOR_GONE, true), Some(0));
+        // A driver needs time to come back, but one that crashes each time is our doing.
+        assert_eq!(after(true, true, "", true), Some(5));
+        assert_eq!(after(false, false, DRIVER_RESET, true), Some(5));
+        assert_eq!((after(true, false, NO_CARD, true), after(false, false, NO_CARD, true)), (Some(5), Some(0)));
+    }
+
+    /// Hardware test, of Backtrack's own recorder as the app uses it: it records the screen (without showing anything)
+    /// and the PC's sound, a clip is saved from it with everything in step, and it comes back by itself after a crash.
+    ///   cargo test own_recorder -- --ignored --nocapture
+    /// BACKTRACK_TEST_MONITOR=<index> picks the monitor (default 0).
+    #[test]
+    #[ignore = "needs a graphics card and a screen"]
+    fn own_recorder_saves_a_clip_and_survives_a_crash() {
+        let tools = crate::ffmpeg::locate().expect("ffmpeg");
+        let monitor = std::env::var("BACKTRACK_TEST_MONITOR").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let (_, r) = colour_test::monitors()[monitor as usize];
+        let size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+        let cfg = RecorderSettings { own_recorder: true, monitor, mic_enabled: false, chat_app: String::new(), ..Default::default() };
+        let rec = Recorder::new();
+        let wait_until_on = || {
+            let began = Instant::now();
+            while rec.state() != "on" {
+                assert!(began.elapsed().as_secs() < 15, "still {:?}", rec.status());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let s = rec.status();
+            println!("on after {:.1} s: {} {}x{}@{}", began.elapsed().as_secs_f64(), s.encoder, s.width, s.height, s.fps);
+            assert!(s.own_recorder && s.own_recorder_error.is_none(), "{s:?}");
+        };
+        rec.start(&tools, &cfg, size, Arc::new(|| {})).unwrap();
+        wait_until_on();
+        std::thread::sleep(Duration::from_secs(7));
+
+        let dir = std::env::temp_dir().join(format!("backtrack-own-recorder-{}", std::process::id()));
+        let clip = rec.save(&tools, 5.0, "Test", &dir).unwrap();
+        let ask = |what: &str, stream: &str| {
+            let o = tools.ffprobe_cmd().args(["-v", "error", "-select_streams", stream, "-show_entries", what, "-of", "csv=p=0"]).arg(&clip.path).output().unwrap();
+            assert!(o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim_end_matches(',').to_string()).collect::<Vec<_>>()
+        };
+        println!("{:?}", ask("stream=codec_name,width,height,r_frame_rate,start_time,duration:stream_tags=handler_name", "v"));
+        let audio = ask("stream=codec_name,sample_rate,channels,start_time,duration:stream_tags=handler_name", "a");
+        println!("{audio:?}");
+        assert_eq!(audio.len(), 3);
+        let times = |stream| ask("packet=pts_time", stream).iter().map(|t| t.parse::<f64>().unwrap()).collect::<Vec<_>>();
+        let video = times("v");
+        let odd = video.windows(2).filter(|w| (w[1] - w[0] - 1.0 / 60.0).abs() > 0.002).count();
+        println!("{} frames over {:.2} s, {odd} out of step", video.len(), video.last().unwrap() - video[0]);
+        assert!(video.len() >= 290 && odd == 0);
+        for track in ["a:0", "a:1", "a:2"] {
+            let sound = times(track);
+            assert!((sound[0] - video[0]).abs() < 0.05, "{track} starts at {}, the video at {}", sound[0], video[0]);
+            assert!((sound.last().unwrap() - video.last().unwrap()).abs() < 0.25, "{track} ends at {:?}, the video at {:?}", sound.last(), video.last());
+            assert!(sound.windows(2).all(|w| (w[1] - w[0] - 1024.0 / 48000.0).abs() < 0.001), "{track} has gaps");
+        }
+        let decoded = tools.ffmpeg_cmd().args(["-v", "warning", "-i"]).arg(&clip.path).args(["-f", "null", "-"]).output().unwrap();
+        assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
+        if std::env::var("BACKTRACK_TEST_KEEP").is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        rec.session.lock().unwrap().as_mut().unwrap().child.as_mut().unwrap().kill().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        wait_until_on();
+        rec.stop();
+    }
+
+    /// Hardware test: on a PC where Backtrack's own recorder can't work, ffmpeg takes over at once, and turning the
+    /// setting off and on again gives it another go.
+    ///   cargo test own_recorder -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs a graphics card and a screen"]
+    fn own_recorder_that_doesnt_work_hands_over_to_ffmpeg() {
+        let tools = crate::ffmpeg::locate().expect("ffmpeg");
+        let (_, r) = colour_test::monitors()[0];
+        let size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+        let cfg = RecorderSettings { own_recorder: true, mic_enabled: false, chat_app: String::new(), ..Default::default() };
+        let rec = Recorder::new();
+        let wait_until_on = || {
+            let began = Instant::now();
+            while rec.state() != "on" {
+                assert!(began.elapsed().as_secs() < 15, "still {:?}", rec.status());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            println!("on after {:.1} s: {:?}", began.elapsed().as_secs_f64(), rec.status().encoder);
+            rec.status()
+        };
+        crate::capture::tests::BROKEN.set(true);
+        rec.start(&tools, &cfg, size, Arc::new(|| {})).unwrap();
+        crate::capture::tests::BROKEN.set(false);
+        let s = wait_until_on();
+        assert!(!s.own_recorder && s.own_recorder_error.as_deref().is_some_and(|e| e.contains("wrong arguments")), "{s:?}");
+        assert_eq!(rec.take_notice().map(|n| n.1), Some("Recording with FFmpeg".to_string()));
+        // Something else is changed: still ffmpeg.
+        rec.start(&tools, &RecorderSettings { fps: 30, ..cfg.clone() }, size, Arc::new(|| {})).unwrap();
+        assert!(!wait_until_on().own_recorder);
+        rec.start(&tools, &RecorderSettings { own_recorder: false, ..cfg.clone() }, size, Arc::new(|| {})).unwrap();
+        assert!(!rec.status().own_recorder);
+        rec.retry_own();
+        assert!(rec.status().own_recorder_error.is_none());
+        rec.start(&tools, &cfg, size, Arc::new(|| {})).unwrap();
+        assert!(wait_until_on().own_recorder);
+        rec.stop();
     }
 
     #[test]

@@ -19,6 +19,8 @@
      mock=hotkeyconflict    Alt+S is taken by another app (GG), so the save hotkey fails
      mock=driverreset       4 s in, the graphics driver resets: the buffer restarts (6 s), then comes back on
      mock=driverfail        as driverreset, but the restarts never work, so it ends in "error"
+     mock=ownrecorder       Backtrack's own recorder (Settings > Experimental) is on, and recording
+     mock=ownfails          Backtrack's own recorder doesn't work on this PC: once it's turned on, FFmpeg takes over
    Several flags can be combined with commas: mock=slow,exportfail
    Recycle Bin (multi-select delete):
      trashfail=N            the first N clips sent to trash_clips fail ("open in another program"), so a
@@ -228,7 +230,7 @@ function create(){
       monitor: 0,
       clipsDir: REC_CLIPS,
       hotkeys: {save:'Alt+S', toggle:'Alt+F9', muteMic:'Alt+F8', mark:'Alt+F7', open:'Ctrl+Alt+B'},
-      confirm: true, chatApp: 'Discord', micDevice: '', micEnabled: true, startWithWindows: false, autoUpdate: true,
+      confirm: true, chatApp: 'Discord', micDevice: '', micEnabled: true, startWithWindows: false, autoUpdate: true, ownRecorder: flags.has('ownrecorder'),
     },
   };
   // like the backend: the recorder's folder is always one of the clip folders
@@ -329,7 +331,7 @@ function create(){
   /* ---------------------------------------------------------------- the recorder (phase 2) */
   const rec = {state:'off', error:null, startedAt:0, micMuted:false, lastSaved:null, marks:[], lv:{g:.3, v:0, m:.04}, talk:0, t:0, startT:0};
   const discordRunning = true;
-  const PIPELINE = r => [r.bufferSecs, r.resolution, r.fps, r.bitrateMbps, r.encoder, r.monitor, r.chatApp, r.micDevice, r.micEnabled].join('|');
+  const PIPELINE = r => [r.bufferSecs, r.resolution, r.fps, r.bitrateMbps, r.encoder, r.monitor, r.chatApp, r.micDevice, r.micEnabled, r.ownRecorder].join('|');
   function encoderInfo(){
     const e = settings.recorder.encoder;
     if (e === 'nvenc') return {err:"NVIDIA NVENC isn't available on this PC: no NVIDIA graphics card was found. Pick Automatic or AMD AMF in Settings → Encoder."};
@@ -358,9 +360,11 @@ function create(){
     const r = settings.recorder, on = rec.state === 'on', info = encoderInfo();
     const filled = on ? Math.min(r.bufferSecs, (Date.now() - rec.startedAt)/1000) : 0;
     const [w, h] = recSize(), mic = r.micEnabled && !rec.micMuted;
+    const own = r.ownRecorder && r.encoder !== 'x264', ownFails = own && flags.has('ownfails') && rec.state !== 'starting';
     return {
       state:rec.state, error:rec.error, bufferSecs:r.bufferSecs, filledSecs:Math.round(filled*10)/10,
       memoryMb:Math.round(r.bitrateMbps*filled/8 + (on ? 3 : 0)), encoder:info.name || '', width:w, height:h, fps:r.fps, fullSize:false,
+      ownRecorder:own && !ownFails && rec.state !== 'off', ownRecorderError:ownFails ? "AMD Radeon RX 7900 XTX: AMD's encoder isn't installed (amfrt64.dll)" : null,
       game:on ? 'Rocket League' : null, micMuted:rec.micMuted,
       tracks:[
         {name:'Game', source:r.chatApp ? `All apps except ${r.chatApp}` : 'All apps', level:on ? rec.lv.g : 0, active:true},

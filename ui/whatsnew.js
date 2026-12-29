@@ -15,6 +15,9 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.7.0', date: '2026-12-29', title: 'An Experimental page in Settings', items: [
+    { kind: 'new', text: 'Settings has an Experimental page', more: 'It’s for testing features we’re still working on, and everything on it is off. Leave it that way unless you know what you’re doing. First up: Backtrack’s own screen recorder, instead of FFmpeg.', go: '#settings-experimental' },
+  ] },
   { version: '0.6.2', date: '2026-12-29', title: 'Resolution works on NVIDIA', items: [
     { kind: 'fixed', text: 'NVIDIA cards record at the resolution you pick', more: 'On a monitor bigger than 1080p, clips came out at the monitor’s full size whatever you chose. If your card ever can’t resize the video, Settings now says so.', go: '#settings-video', highlight: true },
   ] },

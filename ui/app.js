@@ -2135,6 +2135,7 @@ function renderSetNav(){
   setHTML($('#snEx'),s.ffmpegPath?'':`${ic('alert','xs')}No FFmpeg`);
   const miss=s.clipDirs.filter(d=>folderState(d).gone).length;
   setHTML($('#snFo'),miss?`${ic('alert','xs')}${miss} missing`:'');
+  setHTML($('#snXp'),r&&r.ownRecorder?'On':'');
 }
 /* Buffer length, resolution, frame rate and bitrate: a click, Space or Enter saves at once; arrow keys (soon) show the
    choice at once (hints, pill) and save 400 ms after the last key, so the buffer restarts once, not once per step */
@@ -2176,7 +2177,7 @@ $('#changeExDir').addEventListener('click',async()=>{
 });
 /* settings pages: one topic at a time. The hash names the page (#settings-audio), so deep links and reloads land on it;
    a deep link can also name a section on a page (#settings-capture is the replay buffer at the top of Recording). */
-const SPAGES=['recording','hotkeys','audio','exports','folders','app'];
+const SPAGES=['recording','hotkeys','audio','exports','folders','app','experimental'];
 const DEEP={capture:['recording','s-capture'],recorder:['recording','s-capture'],buffer:['recording','s-buffer'],video:['recording','s-video'],quality:['recording','s-video'],encoder:['recording','s-encoder'],
   export:['exports'],sharing:['exports'],ffmpeg:['exports','s-ffmpeg'],folders:['folders','s-folders'],storage:['folders','s-storage'],files:['folders','s-saving'],startup:['app'],updates:['app','s-updates']};
 let setPage='recording';
@@ -2366,6 +2367,14 @@ async function setBufferEnabled(on){
 $$('[data-sw="buffer"]').forEach(s=>s.addEventListener('click',()=>{const r=recCfg();if(r)setBufferEnabled(!r.enabled);}));
 function toggleMic(){BT.toggleMicMute().then(st=>{applyStatus(st);toast(st.micMuted?'Mic muted in recordings · Discord still hears you':'Mic is recorded again',st.micMuted?'vol-x':'mic');},e=>fail("Couldn't change the mic",e));}
 /* ---------- settings: live parts */
+/* Experimental → Backtrack's own recorder: whether it's really the one recording, and if not, why */
+function renderOwn(st,r){
+  const el=$('#ownState'),bad=!!(r.ownRecorder&&st&&st.ownRecorderError);
+  const t=!r.ownRecorder||!st?'':bad?`It didn’t work, so FFmpeg is recording. To try again, turn this off and on. What went wrong: ${st.ownRecorderError}`
+    :r.encoder==='x264'?'Not in use: the encoder is set to CPU (x264), which is FFmpeg’s'
+    :st.state==='on'&&st.ownRecorder?`Recording now with ${st.encoder}`:st.state==='off'?'Not recording while the replay buffer is off':st.state==='error'?'Not recording · see Recording':'Starting…';
+  el.hidden=!t;el.classList.toggle('warn',bad);if(el.textContent!==t)el.textContent=t;
+}
 function renderRecLive(){
   if(!cur().startsWith('settings'))return;const st=REC.status,r=recCfg();if(!r)return;
   let dot='off',title='Replay buffer',sub='Checking the recorder…';
@@ -2387,8 +2396,9 @@ function renderRecLive(){
   keepFocus($('#micNote'),['data-unmute','data-jumphk'],mh,()=>$('#micNote [tabindex],#micNote button')||$('[data-rsw="micEnabled"]'));
   // the encoder row is the one place that spells out what it's recording with; an error that's the encoder's turns it amber
   const encErr=!!st&&st.state==='error'&&/encoder|nvenc|amf|x264/i.test(st.error||'');
-  setHTML($('#encInUse'),!st?'':st.state==='error'?`<span class="err-t">Not recording · ${encErr?'pick another encoder':'see the error above'}</span>`:st.state==='on'?esc(st.encoder?`Recording with ${st.encoder}`:'Recording'):st.state==='off'?'Not recording while the replay buffer is off':restarting(st)?'Restarting…':'Starting…');
+  setHTML($('#encInUse'),!st?'':st.state==='error'?`<span class="err-t">Not recording · ${encErr?'pick another encoder':'see the error above'}</span>`:st.state==='on'?esc(st.encoder?`Recording with ${st.encoder}${st.ownRecorder?' · Backtrack’s own recorder':''}`:'Recording'):st.state==='off'?'Not recording while the replay buffer is off':restarting(st)?'Restarting…':'Starting…');
   $('#encDd').classList.toggle('bad',encErr);hideKeep($('#recFixEnc'),!encErr,()=>$('#encDd'));
+  renderOwn(st,r);
   if(hkSig()!==REC.hkSig)renderHotkeys();
   renderSetNav();
 }
@@ -2398,7 +2408,7 @@ $('#micNote').addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&
 $$('.seg[data-rec]').forEach(s=>s.addEventListener('click',e=>pickRec(s,e.target.closest('button'),false)));
 $$('[data-rsw]').forEach(x=>x.addEventListener('click',()=>{
   const k=x.dataset.rsw,r=recCfg();if(!r)return;const v=!r[k];
-  const msg={confirm:v?'You’ll see a pop-up when a clip is saved':'No pop-up when a clip is saved',micEnabled:v?'The mic is recorded again':'The mic isn’t recorded any more',startWithWindows:v?'Backtrack starts with Windows, in the tray':'Backtrack won’t start with Windows',autoUpdate:v?'Backtrack updates itself when it starts':'Backtrack won’t check for updates'}[k];
+  const msg={confirm:v?'You’ll see a pop-up when a clip is saved':'No pop-up when a clip is saved',micEnabled:v?'The mic is recorded again':'The mic isn’t recorded any more',startWithWindows:v?'Backtrack starts with Windows, in the tray':'Backtrack won’t start with Windows',autoUpdate:v?'Backtrack updates itself when it starts':'Backtrack won’t check for updates',ownRecorder:(v?'Backtrack’s own recorder is on':'FFmpeg records your screen again')+(r.enabled?' · the buffer restarted':'')}[k];
   saveRecorder({[k]:v},[msg,k==='micEnabled'?(v?'mic':'vol-x'):'check']);
 }));
 /* the encoder: a dropdown like the monitor's; each choice keeps its data-enc value (the saved setting) */
