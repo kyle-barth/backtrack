@@ -209,7 +209,8 @@ fn run(job: &Job, out: impl Write + Send) -> Res<()> {
     let mixer = Mutex::new(Mixer::new(out, audio.len()));
     let (work, todo) = channel();
     let (done, free) = channel();
-    // The first thing to go wrong, in any of these, ends the recording.
+    // The first thing to go wrong, in any of these, ends the recording. They only borrow what they work with: letting go
+    // of it before saying why goes through the driver, and another thread would notice and give its own reason first.
     std::thread::scope(|s| {
         let mixer = &mixer;
         for (track, (pipe, encoder)) in job.audio.iter().zip(audio).enumerate() {
@@ -217,8 +218,11 @@ fn run(job: &Job, out: impl Write + Send) -> Res<()> {
         }
         // After a driver crash everything fails, in its own words: say what really happened.
         let (card, card2) = (device.clone(), device.clone());
-        s.spawn(move || encode_pictures(encoder, todo, done, mixer, video).unwrap_or_else(|e| give_up(&card.check().err().unwrap_or(e))));
-        let camera = Camera { job, device, screen, converter, work, free, idle: (0..PICTURES).collect(), kept: None };
+        s.spawn(move || {
+            let (mut encoder, todo, done) = (encoder, todo, done);
+            encode_pictures(&mut *encoder, &todo, &done, mixer, video).unwrap_or_else(|e| give_up(&card.check().err().unwrap_or(e)))
+        });
+        let mut camera = Camera { job, device, screen, converter, work, free, idle: (0..PICTURES).collect(), kept: None };
         camera.film(&name).unwrap_or_else(|e| give_up(&card2.check().err().unwrap_or(e)));
     });
     Ok(())
@@ -239,7 +243,7 @@ struct Camera<'a> {
 
 impl Camera<'_> {
     /// Ends only when something goes wrong. `name`: what it's recording with.
-    fn film(mut self, name: &str) -> Res<()> {
+    fn film(&mut self, name: &str) -> Res<()> {
         let mut pacer = Pacer::new(self.job.fps);
         let mut started = false;
         let began = Instant::now();
@@ -330,7 +334,7 @@ impl Clock {
 }
 
 /// The encoder's thread: pictures in, the finished video out.
-fn encode_pictures(mut encoder: Box<dyn Encoder>, todo: Receiver<(usize, u64)>, done: Sender<usize>, out: &Mutex<Mixer<impl Write>>, video: Video) -> Res<()> {
+fn encode_pictures(encoder: &mut dyn Encoder, todo: &Receiver<(usize, u64)>, done: &Sender<usize>, out: &Mutex<Mixer<impl Write>>, video: Video) -> Res<()> {
     let mut busy: VecDeque<(usize, u64)> = VecDeque::new();
     let mut since = Instant::now();
     loop {
@@ -538,7 +542,8 @@ pub(crate) mod tests {
             drop(work);
             let out = Mutex::new(Mixer::new(Vec::new(), 0));
             let video = Video { width: 1920, height: 1080, fps: 60, bitrate: 25_000_000 };
-            encode_pictures(Box::new(Keeps { keeps, has: VecDeque::new() }), todo, done, &out, video).unwrap();
+            encode_pictures(&mut Keeps { keeps, has: VecDeque::new() }, &todo, &done, &out, video).unwrap();
+            drop(done);
             let back: Vec<usize> = free.iter().collect();
             assert_eq!(back, (0..50 - keeps.max(AT_ONCE - 1)).map(|s| s % PICTURES).collect::<Vec<_>>(), "keeping {keeps}");
         }
