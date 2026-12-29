@@ -15,6 +15,9 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.6.2', date: '2026-12-29', title: 'Resolution works on NVIDIA', items: [
+    { kind: 'fixed', text: 'NVIDIA cards record at the resolution you pick', more: 'On a monitor bigger than 1080p, clips came out at the monitor’s full size whatever you chose. If your card ever can’t resize the video, Settings now says so.', go: '#settings-video', highlight: true },
+  ] },
   { version: '0.6.1', date: '2026-12-29', title: 'Real game icons', items: [
     { kind: 'improved', text: 'Games show their own icon', more: 'Your library used a picture from one of your clips before. A game Backtrack can’t find an icon for gets one the next time you save a clip of it.', highlight: true },
     { kind: 'improved', text: 'Nothing covers your video while it plays', more: 'The label in the preview’s top left corner is gone. The selection’s times are under the video.' },

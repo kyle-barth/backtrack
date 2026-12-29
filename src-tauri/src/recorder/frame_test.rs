@@ -325,8 +325,8 @@ fn setup() -> Setup {
     let (hmon, rect) = monitors()[index];
     let native = (even((rect.right - rect.left) as f64), even((rect.bottom - rect.top) as f64));
     let encoder = detect_encoder(&tools);
-    let gfx = encoder == "amf" && gfx_capture(&tools);
     let (w, h) = output_dims(native.0, native.1, 1080);
+    let gfx = windows_capture(&tools, &encoder, (w, h) != native);
     println!("encoder {encoder}, {}, monitor {index} ({}x{}), recording {w}x{h}@{FPS}", if gfx { "Windows Graphics Capture" } else { "encoder's own capture" }, native.0, native.1);
     let variants = variants(&encoder, gfx, index as u32, (w, h), (w, h) != native);
     let dir = std::env::temp_dir().join("backtrack-frame-test");

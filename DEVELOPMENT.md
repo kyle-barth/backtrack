@@ -10,6 +10,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
   - Exports are two-pass x264, sized to fit a file-size limit.
 - **Replay buffer:**
   - FFmpeg captures the screen and encodes it on the GPU: AMD AMF, or NVIDIA NVENC through Desktop Duplication, or x264 on the CPU as a fallback.
+  - To record NVENC below the monitor's own size, FFmpeg's `scale_d3d11` resizes on the GPU. It's broken in FFmpeg 8.1 to 9.0 at least (Direct3D refuses its textures), so `recorder.rs` tries it with one frame first, and if it fails NVENC gets its frames as AMD does: through Windows Graphics Capture, resized by Windows.
   - The stream is kept in RAM as MPEG-TS chunks that start on a keyframe.
   - Saving a clip copies the last N seconds into an MP4 without re-encoding.
 - **Audio:**
@@ -83,6 +84,7 @@ cargo test -- --ignored --nocapture    # end to end on the clips in your own lib
 cargo test colour -- --ignored --nocapture   # recorded colours match the screen (covers a monitor for ~10 s)
 cargo test frame_rate -- --ignored --nocapture --test-threads=1   # recordings don't drop frames (covers a monitor for ~2 min)
 cargo test probe -- --ignored          # the graphics-driver-reset probe (gpu.rs) works on this GPU
+cargo test d3d11_scaler -- --ignored --nocapture   # which way NVENC resizes with this ffmpeg (any GPU)
 ```
 
 Some unit tests guard against costs that once came back unnoticed. They need no GPU, screen or running app:

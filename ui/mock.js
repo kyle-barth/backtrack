@@ -360,7 +360,7 @@ function create(){
     const [w, h] = recSize(), mic = r.micEnabled && !rec.micMuted;
     return {
       state:rec.state, error:rec.error, bufferSecs:r.bufferSecs, filledSecs:Math.round(filled*10)/10,
-      memoryMb:Math.round(r.bitrateMbps*filled/8 + (on ? 3 : 0)), encoder:info.name || '', width:w, height:h, fps:r.fps,
+      memoryMb:Math.round(r.bitrateMbps*filled/8 + (on ? 3 : 0)), encoder:info.name || '', width:w, height:h, fps:r.fps, fullSize:false,
       game:on ? 'Rocket League' : null, micMuted:rec.micMuted,
       tracks:[
         {name:'Game', source:r.chatApp ? `All apps except ${r.chatApp}` : 'All apps', level:on ? rec.lv.g : 0, active:true},

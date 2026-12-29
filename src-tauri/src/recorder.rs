@@ -62,6 +62,8 @@ pub struct RecorderStatus {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// The chosen resolution couldn't be recorded, so it's the monitor's own (see no_gpu_scale).
+    pub full_size: bool,
     pub game: Option<String>,
     pub mic_muted: bool,
     pub tracks: Vec<TrackStatus>,
@@ -300,53 +302,98 @@ fn detect_encoder(tools: &Tools) -> String {
         .clone()
 }
 
-static GFX: OnceLock<bool> = OnceLock::new();
+/// Whether to capture through Windows Graphics Capture, which also resizes, rather than the encoder's own way. AMD always
+/// does (see [`video_pipeline`]); NVENC only to resize, when ffmpeg's scale_d3d11 can't.
+fn windows_capture(tools: &Tools, encoder: &str, scaled: bool) -> bool {
+    match encoder {
+        "amf" => gfx_capture(tools, "h264_amf"),
+        "nvenc" => scaled && !d3d11_scales(tools) && gfx_capture(tools, "h264_nvenc"),
+        _ => false,
+    }
+}
 
-/// Whether this ffmpeg can feed the AMD encoder from Windows Graphics Capture (`gfxcapture`, FFmpeg 8+), tested once.
-fn gfx_capture(tools: &Tools) -> bool {
-    *GFX.get_or_init(|| {
+/// Whether ffmpeg's scale_d3d11 works: tried with one frame, or false once it has failed while recording.
+static D3D11_SCALES: Mutex<Option<bool>> = Mutex::new(None);
+
+/// It doesn't in FFmpeg 8.1 to 9.0 at least: it asks Direct3D for its NV12 frames as one array of 10 textures, which
+/// Direct3D refuses on every graphics card ("Could not create the texture (80070057)"). FFmpeg made them one by one until
+/// its commit efd484cb2d, and the fix (FFmpeg pull request 24115) isn't merged. Once it is, NVENC resizes on the GPU again.
+fn d3d11_scales(tools: &Tools) -> bool {
+    *D3D11_SCALES.lock().unwrap().get_or_insert_with(|| {
         let ok = tools
             .ffmpeg_cmd()
-            .args(["-v", "error", "-f", "lavfi", "-i", "gfxcapture=monitor_idx=0:max_framerate=10:capture_cursor=0"])
-            .args(["-vf", "hwdownload,format=bgra", "-c:v", "h264_amf", "-frames:v", "1", "-f", "null", "-"])
+            .args(["-v", "error", "-init_hw_device", "d3d11va=gpu", "-filter_hw_device", "gpu", "-f", "lavfi", "-i", "color=black:size=640x360"])
+            .args(["-vf", &format!("format=bgra,hwupload,{}", d3d11_scale(320, 180)), "-frames:v", "1", "-f", "null", "-"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        util::log("info", &format!("recorder capture: {}", if ok { "Windows Graphics Capture" } else { "AMD (vsrc_amf)" }));
+        util::log("info", &format!("recorder: this ffmpeg {} resize on the GPU (scale_d3d11)", if ok { "can" } else { "can't" }));
+        ok
+    })
+}
+
+/// ffmpeg's GPU scaler. It leaves its frames labelled as RGB, which looks washed out: they're BT.709.
+fn d3d11_scale(w: u32, h: u32) -> String {
+    format!("scale_d3d11=width={w}:height={h}:format=nv12,setparams=colorspace=bt709")
+}
+
+/// Whether this ffmpeg can feed this encoder from Windows Graphics Capture (`gfxcapture`, FFmpeg 8+), tested once.
+fn gfx_capture(tools: &Tools, codec: &str) -> bool {
+    static AMF: OnceLock<bool> = OnceLock::new();
+    static NVENC: OnceLock<bool> = OnceLock::new();
+    let nvenc = codec == "h264_nvenc";
+    *(if nvenc { &NVENC } else { &AMF }).get_or_init(|| {
+        let ok = tools
+            .ffmpeg_cmd()
+            .args(["-v", "error", "-f", "lavfi", "-i", "gfxcapture=monitor_idx=0:max_framerate=10:capture_cursor=0"])
+            .args(["-vf", "hwdownload,format=bgra", "-c:v", codec, "-frames:v", "1", "-f", "null", "-"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        util::log("info", &format!("recorder capture: {}", if ok { "Windows Graphics Capture" } else if nvenc { "Desktop Duplication only" } else { "AMD (vsrc_amf)" }));
         ok
     })
 }
 
 /// The capture source (a lavfi graph) and the filter and encoder arguments that turn it into H.264 of `(w, h)`.
-/// `scaled`: that size isn't the monitor's own. `gfx`: see [`gfx_capture`].
+/// `scaled`: that size isn't the monitor's own. `gfx`: see [`windows_capture`].
 pub(crate) fn video_pipeline(encoder: &str, gfx: bool, monitor: u32, fps: u32, (w, h): (u32, u32), scaled: bool) -> (String, Vec<String>) {
     let args = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // Windows Graphics Capture, scaled by Windows on the GPU, then into the encoder through memory (~1% CPU).
+    //
+    // Windows hands over a new frame at most every 1/max_framerate s. At exactly the clip's rate, a frame that
+    // comes a little early (as they do from a game with vsync off, or one keeping the GPU busy) is held back
+    // until the next one, so v0.4.0's clips repeated up to a third of their frames and stuttered (frame_test).
+    // So Windows may deliver up to 4× as often, and select keeps one frame for each of the clip's slots (the
+    // first, rounded to the nearest slot as fps does) and drops the rest while they're still on the GPU.
+    // fps fills the slots nothing came for only after hwdownload, with copies that share the frame before:
+    // Windows sends no frames while the screen is still, and with fps before hwdownload every repeat became its
+    // own 8 MB frame in memory, all at once when the screen changed again (12 GB after a couple of idle minutes,
+    // 59 GB once), and ffmpeg never gave it back.
+    let windows = || {
+        let size = if scaled { format!(":width={w}:height={h}") } else { String::new() };
+        let pick = format!("select='isnan(prev_selected_t)+gt(round(t*{fps}),round(prev_selected_t*{fps}))'");
+        (
+            format!("gfxcapture=monitor_idx={monitor}:max_framerate={}:capture_cursor=0:resize_mode=scale{size},settb=AVTB", fps * 4),
+            format!("{pick},hwdownload,format=bgra,fps={fps}"),
+        )
+    };
     match encoder {
-        // Windows Graphics Capture, scaled by Windows on the GPU, then into the encoder through memory (~1% CPU).
         // AMD's own capture (vsrc_amf) passes a full-screen game's RGBA frames on labelled as BGRA, so red and blue
         // swap and clips come out blue (seen with Rocket League), and AMF can't colour-convert textures it didn't
         // create (DirectX error 18), so they can't go to the encoder on the GPU.
         // From RGB, AMF encodes full-range BT.709 but doesn't say so in the stream, and a saved clip is a copy of
         // the stream, so players would take it as limited range (too dark, too contrasty): h264_metadata says so.
-        //
-        // Windows hands over a new frame at most every 1/max_framerate s. At exactly the clip's rate, a frame that
-        // comes a little early (as they do from a game with vsync off, or one keeping the GPU busy) is held back
-        // until the next one, so v0.4.0's clips repeated up to a third of their frames and stuttered (frame_test).
-        // So Windows may deliver up to 4× as often, and select keeps one frame for each of the clip's slots (the
-        // first, rounded to the nearest slot as fps does) and drops the rest while they're still on the GPU.
-        // fps fills the slots nothing came for only after hwdownload, with copies that share the frame before:
-        // Windows sends no frames while the screen is still, and with fps before hwdownload every repeat became its
-        // own 8 MB frame in memory, all at once when the screen changed again (12 GB after a couple of idle minutes,
-        // 59 GB once), and ffmpeg never gave it back.
         "amf" if gfx => {
-            let size = if scaled { format!(":width={w}:height={h}") } else { String::new() };
-            let pick = format!("select='isnan(prev_selected_t)+gt(round(t*{fps}),round(prev_selected_t*{fps}))'");
-            let mut rest = vec!["-vf".to_string(), format!("{pick},hwdownload,format=bgra,fps={fps},setparams=color_trc=bt709:colorspace=bt709")];
+            let (src, vf) = windows();
+            let mut rest = vec!["-vf".to_string(), format!("{vf},setparams=color_trc=bt709:colorspace=bt709")];
             rest.extend(args(&["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak"]));
             rest.extend(args(&["-bsf:v", "h264_metadata=video_full_range_flag=1:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1"]));
-            (format!("gfxcapture=monitor_idx={monitor}:max_framerate={}:capture_cursor=0:resize_mode=scale{size},settb=AVTB", fps * 4), rest)
+            (src, rest)
         }
         // Older ffmpeg without gfxcapture.
         "amf" => {
@@ -354,10 +401,18 @@ pub(crate) fn video_pipeline(encoder: &str, gfx: bool, monitor: u32, fps: u32, (
             rest.extend(args(&["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak"]));
             (format!("vsrc_amf=monitor_index={monitor}:framerate={fps},settb=AVTB"), rest)
         }
+        // Desktop Duplication's frames go straight to the encoder. To resize without scale_d3d11, Windows does it. The
+        // colours need no labels then: given RGB, ffmpeg labels what NVENC makes of it, as at the monitor's own size.
         "nvenc" => {
-            let mut rest = if scaled { vec!["-vf".into(), format!("scale_d3d11=width={w}:height={h}:format=nv12")] } else { vec![] };
+            let (src, vf) = if gfx {
+                let (src, vf) = windows();
+                (src, Some(vf))
+            } else {
+                (format!("ddagrab=output_idx={monitor}:framerate={fps}:draw_mouse=0,settb=AVTB"), scaled.then(|| d3d11_scale(w, h)))
+            };
+            let mut rest: Vec<String> = vf.map_or(vec![], |vf| vec!["-vf".into(), vf]);
             rest.extend(args(&["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "vbr"]));
-            (format!("ddagrab=output_idx={monitor}:framerate={fps}:draw_mouse=0,settb=AVTB"), rest)
+            (src, rest)
         }
         _ => {
             let mut rest = vec!["-vf".into(), format!("hwdownload,format=bgra,scale={w}:{h},format=yuv420p")];
@@ -530,7 +585,7 @@ impl Recorder {
         args.push(format!("-{t0_wall:.6}"));
         args.extend(["-f", "lavfi", "-i"].map(s));
         let scaled = (w, h) != native;
-        let gfx = encoder == "amf" && gfx_capture(tools);
+        let gfx = windows_capture(tools, &encoder, scaled);
         let (src, rest) = video_pipeline(&encoder, gfx, cfg.monitor, fps, (w, h), scaled);
         args.push(src);
         args.extend(["-map", "3:v:0"].map(s));
@@ -615,8 +670,13 @@ impl Recorder {
                 // Some full-screen games switch the frames they hand the display to a format the GPU scaler refuses
                 // mid-recording (AMD vpp_amf: "SubmitInput() failed with error 4", seen with Rocket League). The
                 // encoder itself takes them, so carry on at the monitor's own size, straight away.
+                // NVENC has another way to resize, so it tries that first.
                 let scaler_failed = scaled && (tail.contains("vpp_amf") || tail.contains("scale_d3d11"));
-                let delay = if scaler_failed {
+                let delay = if scaler_failed && tail.contains("scale_d3d11") && gfx_capture(&tools2, "h264_nvenc") {
+                    *D3D11_SCALES.lock().unwrap() = Some(false);
+                    util::log("warn", "recorder: scale_d3d11 failed, resizing through Windows Graphics Capture until Backtrack restarts");
+                    Some(std::time::Duration::ZERO)
+                } else if scaler_failed {
                     me.no_gpu_scale.store(true, Ordering::SeqCst);
                     util::log("warn", "recorder: the GPU scaler refused the game's frames, recording at the monitor's own size until Backtrack restarts");
                     Some(std::time::Duration::ZERO)
@@ -774,6 +834,7 @@ impl Recorder {
             width: w,
             height: h,
             fps,
+            full_size: cfg.resolution != 0 && cfg.resolution < w.min(h),
             game: self.game.lock().unwrap().clone(),
             mic_muted: self.mic_muted.load(Ordering::Relaxed),
             tracks,
@@ -1140,17 +1201,45 @@ mod tests {
         assert!(held as f64 <= ring.bytes as f64 * 1.05, "{held} bytes held for {} bytes of chunks", ring.bytes);
     }
 
-    /// NVENC's capture and scaler stay on the GPU; nothing is copied to memory.
+    /// NVENC's capture and scaler stay on the GPU, while ffmpeg's scaler works; nothing is copied to memory.
     #[test]
     fn nvenc_keeps_frames_on_the_gpu() {
         for scaled in [true, false] {
             let (src, rest) = video_pipeline("nvenc", false, 0, 60, (1920, 1080), scaled);
             assert!(src.starts_with("ddagrab=") && src.contains(":framerate=60:"), "{src}");
             match filters(&rest) {
-                Some(vf) => assert!(scaled && vf.starts_with("scale_d3d11=") && !vf.contains("hwdownload"), "{vf}"),
+                Some(vf) => {
+                    assert!(scaled && vf.starts_with("scale_d3d11=") && !vf.contains("hwdownload"), "{vf}");
+                    assert!(vf.ends_with("setparams=colorspace=bt709"), "or clips look washed out: {vf}");
+                }
                 None => assert!(!scaled),
             }
         }
+    }
+
+    /// Without ffmpeg's scaler, NVENC gets the frames AMD does: resized by Windows, with a still screen's repeats made in
+    /// memory. No colour labels: they'd be the wrong ones for what NVENC makes of RGB.
+    #[test]
+    fn nvenc_resizes_through_windows_when_ffmpegs_scaler_is_broken() {
+        let (src, rest) = video_pipeline("nvenc", true, 1, 60, (1920, 1080), true);
+        let (amd_src, amd_rest) = video_pipeline("amf", true, 1, 60, (1920, 1080), true);
+        assert_eq!(src, amd_src);
+        let (vf, amd_vf) = (filters(&rest).unwrap(), filters(&amd_rest).unwrap());
+        assert_eq!(amd_vf.strip_prefix(&vf), Some(",setparams=color_trc=bt709:colorspace=bt709"));
+        assert!(rest.contains(&"h264_nvenc".to_string()) && !rest.iter().any(|a| a.contains("h264_metadata")), "{rest:?}");
+    }
+
+    /// Needs a GPU, of any make. Says which of the two ways NVENC would resize with this ffmpeg, and that each does what
+    /// the recorder thinks: the check agrees with the real filter on the real screen.
+    #[test]
+    #[ignore = "needs a GPU and a screen"]
+    fn d3d11_scaler_check_is_right() {
+        let tools = crate::ffmpeg::locate().expect("ffmpeg");
+        let works = d3d11_scales(&tools);
+        let (src, rest) = video_pipeline("nvenc", false, 0, 60, (1280, 720), true);
+        let out = tools.ffmpeg_cmd().args(["-v", "error", "-f", "lavfi", "-i", &src, "-vf", filters(&rest).unwrap(), "-frames:v", "5", "-f", "null", "-"]).output().unwrap();
+        println!("scale_d3d11 {}", if works { "works: NVENC resizes on the GPU" } else { "is broken: NVENC resizes through Windows" });
+        assert_eq!(out.status.success(), works, "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

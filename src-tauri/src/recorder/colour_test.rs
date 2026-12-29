@@ -161,8 +161,7 @@ fn colour_recording_matches_the_screen() {
     let (hmon, rect) = monitors()[index];
     let native = (even((rect.right - rect.left) as f64), even((rect.bottom - rect.top) as f64));
     let encoder = detect_encoder(&tools);
-    let gfx = encoder == "amf" && std::env::var("BACKTRACK_TEST_CAPTURE").as_deref() != Ok("vsrc_amf") && gfx_capture(&tools);
-    println!("encoder {encoder}, {}, monitor {index} ({}x{})", if gfx { "Windows Graphics Capture" } else { "encoder's own capture" }, native.0, native.1);
+    println!("encoder {encoder}, monitor {index} ({}x{})", native.0, native.1);
     let dir = std::env::temp_dir().join("backtrack-colour-test");
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -173,6 +172,8 @@ fn colour_recording_matches_the_screen() {
         std::thread::sleep(Duration::from_millis(1500));
         for res in [1080, 0] {
             let (w, h) = output_dims(native.0, native.1, res);
+            let gfx = std::env::var("BACKTRACK_TEST_CAPTURE").as_deref() != Ok("vsrc_amf") && windows_capture(&tools, &encoder, (w, h) != native);
+            println!("{w}x{h}: {}", if gfx { "Windows Graphics Capture" } else { "encoder's own capture" });
             let got = match record_swatches(&tools, &encoder, gfx, index as u32, native, (w, h), &dir.join(format!("{res}.mp4"))) {
                 Ok(got) => got,
                 Err(e) => {

@@ -2075,8 +2075,7 @@ function renderSettings(){
     $$('[data-rsw]').forEach(x=>{const on=!!r[x.dataset.rsw];x.classList.toggle('on',on);x.setAttribute('aria-checked',on);});
     $('#ramHint').textContent=`Last ${fmtBuf(r.bufferSecs)} · ≈ ${fmtMem(r.bitrateMbps*r.bufferSecs/8)} of RAM when full`;
     $('#rateHint').textContent=`${RATE_NAME[r.bitrateMbps]||'Custom'} · ≈ ${fmtMem(r.bitrateMbps*60/8)} per minute`;
-    const mon=monitorOf(r.monitor);
-    $('#resHint').textContent=mon?(r.resolution&&r.resolution>Math.min(mon.width,mon.height)?`Above your display (${mon.width} × ${mon.height}), so it records at native size`:`Your display is ${mon.width} × ${mon.height}`):'';
+    const mon=monitorOf(r.monitor);renderResHint();
     $('#monDdTxt').textContent=mon?monLabel(mon):`Monitor ${r.monitor+1}`;
     $('#encDdTxt').textContent=encName(r.encoder);$('#encDd').dataset.enc=r.encoder;
     $('#gameSrcTxt').textContent=r.chatApp?`All apps except ${r.chatApp}`:'All apps';
@@ -2314,6 +2313,13 @@ function loadDevices(){
   return Promise.all([BT.listAudioDevices(),BT.listMonitors()]).then(([d,m])=>{REC.devices=d;REC.monitors=m;if(cur().startsWith('settings'))renderSettings();},
     e=>BT.log('warn','list_audio_devices / list_monitors failed: '+errMsg(e)));
 }
+/* under Resolution: your display's size, or why it isn't recording at the resolution you picked */
+function renderResHint(){
+  const r=recCfg(),st=REC.status,mon=r&&monitorOf(r.monitor),own=!!(r&&r.resolution&&st&&st.state==='on'&&st.fullSize);
+  const t=own?`Your graphics card couldn’t resize the video, so it’s recording at ${st.width} × ${st.height}`
+    :mon?(r.resolution&&r.resolution>Math.min(mon.width,mon.height)?`Above your display (${mon.width} × ${mon.height}), so it records at native size`:`Your display is ${mon.width} × ${mon.height}`):'';
+  const h=$('#resHint');h.classList.toggle('warn',own);if(h.textContent!==t)h.textContent=t;
+}
 function applyStatus(st){
   if(!st)return;const prev=REC.status;REC.status=st;
   if(st.state==='on'){REC.wave.shift();REC.wave.push(Math.max(lvlOf(st,'Game'),lvlOf(st,'Mic')));}
@@ -2325,7 +2331,7 @@ function applyStatus(st){
 function restartApp(){BT.restartApp().catch(e=>fail("Couldn't restart Backtrack",e));}
 /* starting after a failure: the recorder says why it's restarting in .error (e.g. "Graphics driver reset · restarting") */
 const restarting=st=>!!(st&&st.state==='starting'&&st.error);
-function renderRecorder(){renderBufCard();renderRecLive();}
+function renderRecorder(){renderBufCard();renderRecLive();if(cur().startsWith('settings'))renderResHint();}
 /* ---------- library sidebar card */
 function syncBufferSwitches(){const r=recCfg(),on=!!(r&&r.enabled);$$('[data-sw="buffer"]').forEach(s=>{s.classList.toggle('on',on);s.setAttribute('aria-checked',on);});}
 function renderBufCard(){

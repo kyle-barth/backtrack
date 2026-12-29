@@ -205,6 +205,7 @@ type RecorderStatus = {
   memoryMb: number;                // RAM the buffer uses right now
   encoder: string;                 // e.g. "AMD AMF · Radeon RX 7900 XTX"
   width: number; height: number; fps: number;
+  fullSize: boolean;               // the chosen resolution couldn't be recorded, so width × height is the monitor's own size
   game: string | null;             // what a clip saved right now would be named after
   micMuted: boolean;
   tracks: { name: "Game" | "Voice chat" | "Mic"; source: string; level: number /* 0..1 peak, last ~250 ms */; active: boolean }[];

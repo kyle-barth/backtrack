@@ -662,7 +662,7 @@ mod tests {
     fn status(state: &str, filled: f64, level: f32) -> RecorderStatus {
         RecorderStatus {
             state: state.into(), error: None, buffer_secs: 120, filled_secs: filled, memory_mb: filled * 3.0,
-            encoder: "AMD AMF".into(), width: 1920, height: 1080, fps: 60, game: Some("Rocket League".into()),
+            encoder: "AMD AMF".into(), width: 1920, height: 1080, fps: 60, full_size: false, game: Some("Rocket League".into()),
             mic_muted: false,
             tracks: vec![TrackStatus { name: "Game".into(), source: "Game".into(), level, active: true }],
             hotkeys: vec![], last_saved: None,
