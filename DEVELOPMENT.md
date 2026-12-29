@@ -61,6 +61,15 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 - **When the card can't keep up:** the clip misses a frame here and there and stays on time (`slow_encoder` tests it).
 - **When it doesn't work:** if it never got going, or two restarts in a row didn't help (five after a graphics driver crash), FFmpeg records until Backtrack restarts or the setting is turned off and on. Settings → Experimental says why, and so does the log. The CPU encoder (x264) is always FFmpeg's.
 
+What the recorder's process uses, next to FFmpeg's, on an RX 7900 XTX with a small window changing 144 times a second (no game running, two or three runs each):
+
+| | Own, 1080p60 | FFmpeg, 1080p60 | Own, 1440p60 | FFmpeg, 1440p60 |
+|---|---|---|---|---|
+| Processor, of one core | 3–4% | 14–18% | 2–4% | 17–20% |
+| Memory, at most | 130 MB | 295 MB | 160 MB | 445 MB |
+| Graphics card, 3D | 0.5% | 3.7% | 0.6% | 5.3% |
+| Graphics card, video encoder | 36% | 36% | 60% | 60% |
+
 So far it has only been tested on AMD (an RX 7900 XTX, and a Ryzen's built-in graphics), not yet on an NVIDIA or Intel card.
 
 ## Requirements
