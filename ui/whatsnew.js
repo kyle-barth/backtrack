@@ -15,6 +15,10 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.6.1', date: '2026-12-29', title: 'Real game icons', items: [
+    { kind: 'improved', text: 'Games show their own icon', more: 'Your library used a picture from one of your clips before. A game Backtrack can’t find an icon for gets one the next time you save a clip of it.', highlight: true },
+    { kind: 'improved', text: 'Nothing covers your video while it plays', more: 'The label in the preview’s top left corner is gone. The selection’s times are under the video.' },
+  ] },
   { version: '0.6.0', date: '2026-12-28', title: 'Trim clips to save space', items: [
     { kind: 'new', text: 'Trim a clip down to the part you want', more: 'Set In and Out in the editor, then click “Trim to”. Everything outside the selection is deleted, and what’s left looks exactly the same.', highlight: true },
     { kind: 'new', text: 'Get the full clip back for 24 hours', more: 'It waits in the Trim bin, in your library’s sidebar. Restore it from there, or delete it straight away to free the space sooner.', highlight: true },

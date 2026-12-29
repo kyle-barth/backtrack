@@ -206,7 +206,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .side-item.on{background:var(--bg-3);color:var(--text-1);box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
 .side-item.on>svg{color:var(--accent)}
 .side-item .n{margin-left:auto;font-size:12px;color:var(--text-3);font-variant-numeric:tabular-nums}
-.side-item .gi{width:20px;height:20px;border-radius:5px;object-fit:cover;flex:none;box-shadow:0 0 0 1px var(--line-2)}
+.side-item .gi{width:20px;height:20px;border-radius:4px;object-fit:contain;flex:none}
 .side-item .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .side-label{display:flex;align-items:center;justify-content:space-between;padding:18px 10px 6px}
 .side-games{overflow:auto;min-height:0;flex:1;margin:0 -4px;padding:0 4px}
@@ -231,7 +231,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .lib-main{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0}
 .lib-head{display:flex;align-items:center;gap:12px;padding:20px 28px 12px}
 .lib-title{display:flex;align-items:center;gap:12px;min-width:0;margin-right:auto}
-.lib-title img{width:36px;height:36px;border-radius:9px;object-fit:cover;box-shadow:0 0 0 1px var(--line-2)}
+.lib-title img{width:36px;height:36px;border-radius:7px;object-fit:contain}
 .lib-title h1{font-size:var(--fs-xl);font-weight:650;letter-spacing:-.01em;line-height:1.15;white-space:nowrap}
 .lib-title .sub{font-size:12.5px;color:var(--text-3);margin-top:2px}
 .search{display:flex;align-items:center;gap:8px;width:320px;height:36px;padding:0 6px 0 12px;border-radius:var(--r-md);background:var(--bg-2);border:1px solid var(--line-2);color:var(--text-3);transition:border-color .12s}
@@ -267,7 +267,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 
 .grp{margin-bottom:30px}
 .grp-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;min-height:32px}
-.grp-head img{width:24px;height:24px;border-radius:6px;object-fit:cover;box-shadow:0 0 0 1px var(--line-2)}
+.grp-head img{width:24px;height:24px;border-radius:5px;object-fit:contain}
 .grp-head h2{font-size:var(--fs-lg);font-weight:650}
 .grp-head .meta{color:var(--text-3);font-size:12.5px}
 .link{margin-left:auto;display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 8px 0 10px;border-radius:var(--r-sm);color:var(--text-2);font-weight:600;font-size:12.5px}
@@ -311,7 +311,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .ed{display:grid;grid-template-rows:52px minmax(0,1fr) auto}
 .clipbar{display:flex;align-items:center;gap:12px;padding:0 10px 0 8px;border-bottom:1px solid var(--line-1);background:var(--bg-1);min-width:0}
 .cb-title{display:flex;align-items:center;gap:10px;min-width:0;flex:0 1 auto}
-.cb-title img{width:30px;height:30px;border-radius:7px;object-fit:cover;box-shadow:0 0 0 1px var(--line-2);flex:none}
+.cb-title img{width:30px;height:30px;border-radius:6px;object-fit:contain;flex:none}
 .cb-name{display:flex;align-items:center;gap:6px;font-size:var(--fs-lg);font-weight:650;white-space:nowrap;min-width:0;padding:4px 6px;margin-left:-6px;border-radius:6px;cursor:text}
 .cb-name span{overflow:hidden;text-overflow:ellipsis}
 .cb-name svg{color:var(--text-3);opacity:0;transition:opacity .12s}
@@ -342,10 +342,6 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 /* as big as fits, in the clip's own shape (--ar, set by openClip), so an ultrawide clip has no black bars */
 .preview{--ar:1.77778;position:relative;width:min(100cqw,calc(100cqh * var(--ar)));aspect-ratio:var(--ar);border-radius:var(--r-md);overflow:hidden;background:#000;box-shadow:0 18px 50px rgba(0,0,0,.55),0 0 0 1px var(--line-1)}
 .preview img{width:100%;height:100%;object-fit:contain;transform-origin:50% 50%;will-change:transform}
-.pv-state{position:absolute;left:12px;top:12px;display:flex;gap:6px;z-index:3;opacity:0;transform:translateY(-4px);transition:opacity .2s,transform .2s var(--ease);pointer-events:none}
-.preview.playing .pv-state{opacity:1;transform:none}
-.pv-chip{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:6px;background:rgba(5,7,10,.66);backdrop-filter:blur(6px);font-size:11.5px;font-weight:600;color:var(--text-1)}
-.pv-chip.trim{color:var(--accent)}
 .crop{position:absolute;inset:0;z-index:2}
 /* placed and sized over the video by positionCrop() */
 .crop-win{position:absolute;box-shadow:0 0 0 4000px rgba(5,7,10,.66);outline:2px solid var(--accent);outline-offset:-2px;cursor:grab;display:flex;flex-wrap:wrap;gap:6px;align-content:flex-end;align-items:flex-end;justify-content:center;padding-bottom:12px}
@@ -995,7 +991,8 @@ img.tim.fit{object-fit:contain!important;background:#000}
 .ph-thumb svg.i{width:26px;height:26px}
 .mini .ph-thumb svg.i,.side-item .ph-thumb svg.i{width:16px;height:16px}
 .gi-ph{display:grid;place-items:center;background:var(--bg-4);color:var(--text-2);font-weight:700;font-size:11px;text-transform:uppercase}
-.side-item .gi-ph{width:20px;height:20px;border-radius:5px;flex:none;box-shadow:0 0 0 1px var(--line-2)}
+.gi-ph .i{width:64%;height:64%}
+.side-item .gi-ph{width:20px;height:20px;border-radius:4px;flex:none}
 .lib-title .gi-ph{width:36px;height:36px;border-radius:9px;font-size:15px}
 .grp-head .gi-ph{width:24px;height:24px;border-radius:6px}
 .cb-title .gi-ph{width:30px;height:30px;border-radius:7px;flex:none;font-size:12px}
@@ -1155,7 +1152,7 @@ body:has(.lib:not([hidden]) .selbar.show) .toast{bottom:92px;left:calc(50% + 120
 .cf-list{margin-top:12px;padding:2px 12px;border-radius:var(--r-md);background:var(--bg-1);border:1px solid var(--line-1)}
 .cf-row{display:flex;align-items:center;gap:10px;height:34px}
 .cf-row+.cf-row{border-top:1px solid var(--line-1)}
-.cf-row .gi,.cf-row .gi-ph{width:20px;height:20px;border-radius:5px;flex:none;object-fit:cover;box-shadow:0 0 0 1px var(--line-2);font-size:10px}
+.cf-row .gi,.cf-row .gi-ph{width:20px;height:20px;border-radius:4px;flex:none;object-fit:contain;font-size:10px}
 .cf-row .nm{flex:1;min-width:0;color:var(--text-1);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cf-row.more .nm{color:var(--text-2);font-weight:500;padding-left:30px}
 .cf-row em{font-style:normal;color:var(--text-3);font-size:12.5px;font-variant-numeric:tabular-nums}
@@ -1356,6 +1353,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.5h8"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8"/><path d="M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
   <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M12 16.5V20M8.5 20h7"/></symbol>
   <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13.5" height="12" rx="2.5"/><path d="M16 10.5l5.5-3.5v10L16 13.5z"/></symbol>
   <symbol id="i-replay" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4.5v4h4"/><path d="M12 8.5V12l2.5 1.8"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5l1.7 4.6a3 3 0 0 0 1.8 1.8l4.6 1.7-4.6 1.7a3 3 0 0 0-1.8 1.8L12 19.7l-1.7-4.6a3 3 0 0 0-1.8-1.8L3.9 11.6l4.6-1.7a3 3 0 0 0 1.8-1.8z"/><path d="M19 3v3M17.5 4.5h3"/></symbol>
@@ -1465,7 +1463,6 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
             <span class="ph-thumb" id="pvPh" hidden><svg class="i"><use href="#i-film"/></svg></span>
             <!-- muted: the audio tracks play from their own <audio> elements, kept in sync with this video -->
             <video id="pvVideo" muted playsinline preload="auto" disablepictureinpicture></video>
-            <div class="pv-state"><span class="pv-chip trim" id="pvSel"></span></div>
             <span class="pv-note" id="pvNote" hidden><svg class="i xs"><use href="#i-alert"/></svg><span id="pvNoteTxt">Preview unavailable for this file · it still exports</span></span>
             <div class="crop" id="crop" hidden><div class="crop-win" id="cropWin" tabindex="0" role="group" aria-label="Crop"><span class="crop-tag" data-tip="Drag to move · corner or scroll to resize · double-click for full height"><svg class="i xs"><use href="#i-move"/></svg><span id="cropTxt">9:16 crop</span></span><button class="crop-reset" id="cropReset" type="button" hidden data-tip="Reset crop" aria-label="Reset crop: centred, full height"><svg class="i xs"><use href="#i-reset"/></svg></button><span class="crop-size" aria-hidden="true"></span></div></div>
           </div>

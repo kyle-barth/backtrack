@@ -441,7 +441,7 @@ fn save_now(app: &AppHandle, secs: Option<f64>) -> Result<Saved, String> {
     let st = app.state::<Arc<AppState>>();
     let tools = st.tools().ok_or(FFMPEG_MISSING)?;
     let cfg = st.settings.lock().unwrap().recorder.clone();
-    let game = winutil::current_game(&st.lib.game_names());
+    let (game, exe) = winutil::current_game_and_exe(&st.lib.game_names());
     let secs = secs.unwrap_or(cfg.buffer_secs as f64).clamp(3.0, cfg.buffer_secs as f64);
     let saved = st.recorder.save(&tools, secs, &game, &PathBuf::from(&cfg.clips_dir))?;
     if cfg.confirm {
@@ -450,6 +450,9 @@ fn save_now(app: &AppHandle, secs: Option<f64>) -> Result<Saved, String> {
         if !main_in_front(app) {
             toast(app, "Clip saved", &format!("{} · {:.0} s", saved.game, saved.duration), "ok");
         }
+    }
+    if let Some(exe) = exe {
+        st.icons.learn(&saved.game, &exe);
     }
     let _ = app.emit("clip-saved", &saved);
     emit_status(app);

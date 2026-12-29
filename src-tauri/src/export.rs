@@ -647,7 +647,7 @@ mod tests {
     fn rl_clip() -> Clip {
         Clip {
             id: "x".into(), path: "x.mp4".into(), file_name: "x.mp4".into(), game: "Rocket League".into(),
-            game_id: "rocket-league".into(), recorded_at: 0, duration: 58.333, size_bytes: 194_674_943,
+            game_id: "rocket-league".into(), game_icon: None, recorded_at: 0, duration: 58.333, size_bytes: 194_674_943,
             width: 1920, height: 1080, fps: 60.0, video_kbps: 26104.0,
             audio_tracks: (0..3).map(|i| AudioTrack { index: i, name: format!("T{i}"), channels: 2 }).collect(),
             thumb: None, fav: false, edits: None, exports: vec![], source: "gg".into(), modified: 0, trimmed: None,

@@ -81,6 +81,8 @@ pub struct Clip {
     pub file_name: String,
     pub game: String,
     pub game_id: String,
+    /// The game's icon (icons.rs), if there is one.
+    pub game_icon: Option<String>,
     pub recorded_at: u64,
     pub duration: f64,
     pub size_bytes: u64,
@@ -391,6 +393,7 @@ impl Library {
                 path: f.path.to_string_lossy().into_owned(),
                 file_name,
                 game_id: util::slugify(&game),
+                game_icon: None,
                 game,
                 recorded_at: p.gg_recorded.unwrap_or(p.created),
                 duration: p.duration,
@@ -430,6 +433,13 @@ impl Library {
         clips.sort_by(|a, b| b.recorded_at.cmp(&a.recorded_at));
         *self.clips.lock().unwrap() = clips.clone();
         clips
+    }
+
+    /// Give each game's clips its icon (game id → file).
+    pub fn set_icons(&self, icons: &HashMap<String, String>) {
+        for c in self.clips.lock().unwrap().iter_mut() {
+            c.game_icon = icons.get(&c.game_id).cloned();
+        }
     }
 
     /// Give one clip the thumbnail just made for it.
@@ -667,6 +677,7 @@ pub fn read_clip(tools: &Tools, path: &Path) -> Result<Clip, String> {
         path: path.to_string_lossy().into_owned(),
         file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         game_id: util::slugify(&game),
+        game_icon: None,
         game,
         recorded_at: p.gg_recorded.unwrap_or_else(|| meta.created().map(util::system_time_ms).unwrap_or(modified)),
         duration: p.duration,
@@ -816,7 +827,7 @@ mod tests {
     fn clip(id: &str) -> Clip {
         Clip {
             id: id.into(), path: format!("C:\\Clips\\{id}.mp4"), file_name: format!("{id}.mp4"), game: "Rocket League".into(),
-            game_id: "rocket-league".into(), recorded_at: 0, duration: 60.0, size_bytes: 1 << 20, width: 1920, height: 1080,
+            game_id: "rocket-league".into(), game_icon: None, recorded_at: 0, duration: 60.0, size_bytes: 1 << 20, width: 1920, height: 1080,
             fps: 60.0, video_kbps: 25_000.0, audio_tracks: vec![], thumb: None, fav: false, edits: None, exports: vec![],
             source: "backtrack".into(), modified: 0, trimmed: None,
         }

@@ -46,8 +46,8 @@ function setClips(list){
   const m=new Map();
   for(const c of S.clips){
     let g=m.get(c.gameId);
-    if(!g){g={id:c.gameId,name:c.game,count:0,bytes:0,clips:[],thumb:null};m.set(c.gameId,g);}
-    g.count++;g.bytes+=c.sizeBytes;g.clips.push(c);if(!g.thumb&&c.thumb)g.thumb=c.thumb;
+    if(!g){g={id:c.gameId,name:c.game,count:0,bytes:0,clips:[],icon:null};m.set(c.gameId,g);}
+    g.count++;g.bytes+=c.sizeBytes;g.clips.push(c);if(!g.icon&&c.gameIcon)g.icon=c.gameIcon;
   }
   S.games=[...m.values()].sort((a,b)=>b.count-a.count||b.clips[0].recordedAt-a.clips[0].recordedAt);
   S.G=Object.fromEntries(S.games.map(g=>[g.id,g]));
@@ -120,8 +120,10 @@ function thumbHTML(path,o={}){
 }
 /* "· 16:9 crop" / "· 9:16" after a card's details, so a cropped clip reads differently from a 16:9 one */
 const frameTag=c=>{const cv=canvasOf(c);return cv==='16:9'?' · 16:9 crop':cv==='9:16'?' · 9:16':'';};
+/* the game's own icon (clip.gameIcon), or its initial until Backtrack has found one */
 function gameIcon(g,cls=''){
-  const u=g&&g.thumb?BT.src(g.thumb):'';
+  if(g&&g.id==='desktop-capture')return `<span class="gi-ph ${cls}">${ic('monitor')}</span>`;
+  const u=g&&g.icon?BT.src(g.icon):'';
   return u?`<img class="gim ${cls}" src="${esc(u)}" alt="" data-ini="${esc(initial(g.name))}" draggable="false">`:`<span class="gi-ph ${cls}">${esc(initial(g&&g.name))}</span>`;
 }
 // a thumbnail that fails to load (file gone, not generated yet) becomes the neutral placeholder
@@ -792,7 +794,7 @@ function trashText(cs,st,total){
   const games=[...cs.reduce((m,c)=>{const g=m.get(c.gameId)||{id:c.gameId,name:c.game,n:0,b:0};g.n++;g.b+=c.sizeBytes;return m.set(c.gameId,g);},new Map()).values()].sort((a,b)=>b.n-a.n||b.b-a.b);
   const favs=st.favN,shared=cs.filter(isShared).length,vs=new Set(viewClips().map(c=>c.id)),out=cs.filter(c=>!vs.has(c.id)).length;
   const openEd=ed.clip&&cs.some(c=>c.id===ed.clip.id),everything=n===S.clips.length;
-  const row=g=>`<div class="cf-row">${gameIcon(S.G[g.id]||{name:g.name},'gi')}<span class="nm">${esc(g.name)}</span><em>${nClips(g.n)} · ${fmtTotal(g.b)}</em></div>`;
+  const row=g=>`<div class="cf-row">${gameIcon(S.G[g.id]||g,'gi')}<span class="nm">${esc(g.name)}</span><em>${nClips(g.n)} · ${fmtTotal(g.b)}</em></div>`;
   const rest=games.slice(4),restN=rest.reduce((s,g)=>s+g.n,0);
   const list=games.length>1?`<div class="cf-list">${games.slice(0,rest.length?3:4).map(row).join('')}${rest.length?`<div class="cf-row more"><span class="nm">${games.length-3} more games</span><em>${nClips(restN+games[3].n)} · ${fmtTotal(rest.reduce((s,g)=>s+g.b,0)+games[3].b)}</em></div>`:''}</div>`:'';
   const notes=[
@@ -1144,7 +1146,6 @@ function updateSel(changed=true){
   const full=ed.inT<=0.01&&ed.outT>=ed.dur-0.01;
   // the pill next to In / Out: with a part selected it's the Trim button, with the whole clip in there's nothing to trim
   const tb=$('#trimBtn');tb.setAttribute('aria-disabled',full);$('#selW').textContent=full?'Selection':'Trim to';
-  $('#pvSel').innerHTML=full?`${ic('film','xs')}<span>Playing whole clip · ${d.toFixed(1)} s</span>`:`${ic('loop','xs')}<span>Previewing selection · ${fmt(ed.inT,1)} – ${fmt(ed.outT,1)} · ${d.toFixed(1)} s</span>`;
   if(changed){updateEstimates();scheduleSave();}
 }
 
@@ -1331,7 +1332,7 @@ function scrubTo(t){
 // frame scheduler: whichever fires first of rAF or a short timer, so loops keep going when frames are throttled
 const nextFrame=f=>{let done=false;const run=()=>{if(done)return;done=true;f(performance.now());};requestAnimationFrame(run);setTimeout(run,40);};
 let playGen=0,last=0,lastDrift=0;
-function setPlayIcon(){$('#playBtn use').setAttribute('href',ed.playing?'#i-pause':'#i-play');$('#playBtn svg').classList.toggle('ico-play',!ed.playing);$('#playBtn').dataset.tip=(ed.playing?'Pause':'Play')+'  ·  Space';$('#preview').classList.toggle('playing',ed.playing);}
+function setPlayIcon(){$('#playBtn use').setAttribute('href',ed.playing?'#i-pause':'#i-play');$('#playBtn svg').classList.toggle('ico-play',!ed.playing);$('#playBtn').dataset.tip=(ed.playing?'Pause':'Play')+'  ·  Space';}
 function play(){
   if(ed.playing||!ed.clip)return;
   if(ed.loop&&(ed.t<ed.inT||ed.t>=ed.outT-.03))ed.t=ed.inT;else if(ed.t>=ed.dur-.03)ed.t=0;
@@ -1586,7 +1587,7 @@ function openClip(c){
 /* everything in the clip bar / inspector that comes straight from the Clip object */
 function syncClipChrome(){
   const c=ed.clip,g=S.G[c.gameId],d=new Date(c.recordedAt),dir=dirOf(c.path),n=c.audioTracks.length;
-  $('#cbIcoWrap').innerHTML=gameIcon(g||{name:c.game,thumb:c.thumb});
+  $('#cbIcoWrap').innerHTML=gameIcon(g||{id:c.gameId,name:c.game,icon:c.gameIcon});
   $('#cbTitle').textContent=`${c.game} — ${whenLabel(d)}`;$('#cbName').title=`${c.game} — ${whenLabel(d)}`;
   $('#mCreated').textContent=longDate(d);$('#mLen').textContent=fmtLen(c.duration);$('#mQual').textContent=qualLbl(c);$('#mSizeSrc').textContent=fmtMB(MBof(c.sizeBytes));
   $('#locLbl').textContent=shortPath(dir,26);$('#locBtn').dataset.tip=c.path;

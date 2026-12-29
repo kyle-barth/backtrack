@@ -25,6 +25,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `API.md` | The contract between the UI and Rust: commands, events and types |
 | `src-tauri/src/main.rs` | Tauri setup, commands, folder watcher, thumbnail worker |
 | `src-tauri/src/library.rs` | Folder scan, cached ffprobe, GG metadata, favourites / edits / export history |
+| `src-tauri/src/icons.rs` | Game icons: from Windows' list of installed programs, Steam's files, or the game's program when a clip is saved |
 | `src-tauri/src/export.rs` | Discord size maths, exact copies (cut on a keyframe, marked to open on the In point), two-pass x264, audio mixing, progress, cancel, lossless trim |
 | `src-tauri/src/trim_bin.rs` | Trimming a clip in place, and the Trim bin that keeps full versions for 24 hours |
 | `src-tauri/src/media.rs` | Waveforms, per-track preview audio, keyframe index (with sizes), generated thumbnails |
@@ -125,7 +126,7 @@ A version with a suffix, such as `0.2.0-beta.1`, is published as a pre-release.
 ## Where data lives
 
 - Settings, favourites, edits, export history and the log: `%APPDATA%\Backtrack\`
-- Cache (probe index, generated thumbnails, preview audio): `%LOCALAPPDATA%\Backtrack\`
+- Cache (probe index, generated thumbnails, game icons, preview audio): `%LOCALAPPDATA%\Backtrack\`
 - Recordings: `Videos\Backtrack\Clips`
 - Full versions of trimmed clips: a `Backtrack Trim bin` folder next to the clip, there only while it has something in it. Its list is `trim-bin.json` in `%APPDATA%\Backtrack\`
 - Exports: `Videos\Backtrack\Exports` (changeable in Settings)

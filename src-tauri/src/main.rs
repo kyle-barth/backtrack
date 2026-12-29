@@ -5,6 +5,7 @@ mod audio;
 mod export;
 mod ffmpeg;
 mod gpu;
+mod icons;
 mod library;
 mod media;
 mod rec_app;
@@ -38,6 +39,7 @@ struct AppState {
     settings: Mutex<Settings>,
     tools: Mutex<Option<Tools>>,
     lib: Library,
+    icons: icons::GameIcons,
     /// The full versions of trimmed clips, kept for 24 hours.
     trim_bin: trim_bin::TrimBin,
     job: Job,
@@ -72,7 +74,13 @@ impl AppState {
 
     fn scan(&self) -> Vec<Clip> {
         let dirs = self.settings.lock().unwrap().clip_dirs.clone();
-        self.lib.scan(self.tools().as_ref(), &dirs)
+        let mut clips = self.lib.scan(self.tools().as_ref(), &dirs);
+        let icons = self.icons.find(&clips.iter().map(|c| (c.game_id.clone(), c.game.clone())).collect());
+        self.lib.set_icons(&icons);
+        for c in &mut clips {
+            c.game_icon = icons.get(&c.game_id).cloned();
+        }
+        clips
     }
 
     fn clip(&self, id: &str) -> Result<Clip, String> {
@@ -692,6 +700,7 @@ fn main() {
         settings: Mutex::new(settings),
         tools: Mutex::new(ffmpeg::locate()),
         lib: Library::load(),
+        icons: icons::GameIcons::load(&util::cache_dir()),
         trim_bin: trim_bin::TrimBin::load(&util::data_dir()),
         job: Job::default(),
         watcher: Mutex::new(None),

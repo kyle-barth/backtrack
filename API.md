@@ -24,6 +24,8 @@ type Clip = {
   fileName: string;        // "Rocket-League__2026-11-20__00-01-27.mp4"
   game: string;            // display name, e.g. "Rocket League", "Call of Duty®", "Desktop capture"
   gameId: string;          // slug for grouping, e.g. "rocket-league"
+  gameIcon: string | null; // absolute path to the game's icon (.ico or .jpg), the same for all its clips; null if none was found on this PC.
+      // From Windows' list of installed programs or Steam's files, by name, else from the game's program when a clip of it is saved (also if that has a larger one).
   recordedAt: number;      // ms since epoch
   duration: number;        // seconds (float)
   sizeBytes: number;

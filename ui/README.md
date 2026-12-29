@@ -87,6 +87,7 @@ I checked the real branch by running the UI against a fake `window.__TAURI__` th
 ## What's wired
 
 - **Library:** everything is derived from `list_clips`: games (grouped by `gameId`, most clips first), counts, sizes, Favourites, and "Shared to Discord" (`exports.length > 0`). The hero is the newest clip: "Just saved" plus the New badge when it's under 30 minutes old, otherwise "Newest clip". The library re-fetches on `library-changed`. There's a loading state for the slow first scan, an empty state (no folder, or no clips found) with a button to Settings, and an "FFmpeg not found" banner.
+  - **Game icons:** `gameIcon()` shows the game's own icon (`clip.gameIcon`) in the sidebar, group headings, a game's page and the editor. A game without one shows its initial, and Desktop capture a monitor. The mock has no icons, so it shows initials.
   - **View all:** renders the whole game (all 155) in batches of 48 as you scroll; By date covers every clip, grouped by day and then by month.
   - **By game / By date** is remembered (`localStorage`, `bt.libGroup`), and hidden on a single game's page, where it does nothing. The editor's Previous / Next clip follow it: By date steps through every clip in the order that view shows them; By game (and a single game's page) stays in the clip's game.
   - **Clip actions:** favourite, Show in folder, and Move to Recycle Bin (a confirm dialog that names the file, with Cancel focused). They're in the editor and in a new right-click menu on library cards.

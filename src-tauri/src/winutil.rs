@@ -208,7 +208,18 @@ const KNOWN: &[(&str, &str)] = &[
 /// clip_game), matched to a game already in the library when possible so new clips group with GG's; "Desktop
 /// capture" when there's no game.
 pub fn current_game(library_games: &[String]) -> String {
-    let Some(fg) = clip_game() else { return "Desktop capture".into() };
+    current_game_and_exe(library_games).0
+}
+
+/// The same, with the path of the game's program if there's a game.
+pub fn current_game_and_exe(library_games: &[String]) -> (String, Option<String>) {
+    match clip_game() {
+        Some(fg) => (game_name(&fg, library_games), Some(fg.exe)),
+        None => ("Desktop capture".into(), None),
+    }
+}
+
+fn game_name(fg: &Foreground, library_games: &[String]) -> String {
     let stem = Path::new(&fg.exe).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     // Candidates, best first.
     let mut cands: Vec<String> = Vec::new();
