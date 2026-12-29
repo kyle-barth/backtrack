@@ -256,6 +256,8 @@ pub struct Recorder {
     troubled: AtomicBool,
     /// The graphics driver was reset (gpu.rs), so the recorder's ffmpeg was stopped on purpose.
     gpu_reset: AtomicBool,
+    /// When the graphics driver was last reset, and whether Backtrack's own recorder was the one that noticed.
+    last_reset: Mutex<Option<(Instant, bool)>>,
     /// The video stopped while the audio carried on (see VIDEO_GONE_SECS), so ffmpeg was stopped on purpose.
     video_gone: AtomicBool,
     /// Backtrack's own recorder: whether it's the one running, whether it has ever worked since it was turned on, and
@@ -276,16 +278,24 @@ pub(crate) fn retry_delay(failures: u32) -> Option<std::time::Duration> {
 
 /// Whether to give up on Backtrack's own recorder, and let ffmpeg record, now that it stopped: at once if it has never
 /// worked here, or when it has but restarting it didn't help, `failures` times in a row. What would have stopped ffmpeg
-/// too doesn't count, or gets it more tries. `said`: its last words. `monitor`: whether its monitor is there.
-fn give_up_on_own(worked: bool, failures: u32, gpu_reset: bool, said: &str, monitor: bool) -> bool {
-    use crate::capture::{CLOCK_CHANGED, DRIVER_RESET, MONITOR_GONE, NO_CARD};
+/// too doesn't count, or gets it more tries. `driver`: the graphics driver was reset lately. `said`: its last words.
+/// `monitor`: whether its monitor is there.
+fn give_up_on_own(worked: bool, failures: u32, driver: bool, said: &str, monitor: bool) -> bool {
+    use crate::capture::{CLOCK_CHANGED, MONITOR_GONE, NO_CARD};
     if said.contains(CLOCK_CHANGED) || said.contains(MONITOR_GONE) && !monitor {
         return false;
     }
     // A driver that crashed or is being updated can be away for a while. But if it crashes every time, it's us.
-    let driver = gpu_reset || said.contains(DRIVER_RESET) || worked && said.contains(NO_CARD);
-    failures >= if driver { 5 } else if worked { 2 } else { 0 }
+    // (While it's away, Windows has the monitor but no graphics card that shows it.)
+    let away = worked && (said.contains(NO_CARD) || said.contains(MONITOR_GONE));
+    failures >= if driver || away { 5 } else if worked { 2 } else { 0 }
 }
+
+/// Backtrack's own recorder stops by itself when the driver is reset, before gpu.rs notices. When that reports it, this
+/// soon after, it's the same reset, and the recorder is on its way back already.
+const SAME_RESET: std::time::Duration = std::time::Duration::from_secs(10);
+/// This long after a reset, whatever goes wrong may still be the driver's doing.
+const DRIVER_SETTLING: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// A recorder that ran at least this long before stopping was working: its restarts start counting afresh.
 const RAN_FINE_SECS: u64 = 60;
@@ -498,6 +508,7 @@ impl Recorder {
             failures: AtomicU32::new(0),
             troubled: AtomicBool::new(false),
             gpu_reset: AtomicBool::new(false),
+            last_reset: Mutex::new(None),
             video_gone: AtomicBool::new(false),
             own: AtomicBool::new(false),
             own_worked: AtomicBool::new(false),
@@ -523,6 +534,10 @@ impl Recorder {
     /// The graphics driver was reset: the capture is dead even if ffmpeg hasn't noticed. Stop ffmpeg, so the usual
     /// restart (see `start`) takes over. Returns false when there's no recorder running to restart.
     pub fn on_gpu_reset(&self) -> bool {
+        let before = self.last_reset.lock().unwrap().replace((Instant::now(), false));
+        if before.is_some_and(|(at, own)| own && at.elapsed() < SAME_RESET) {
+            return true;
+        }
         self.kill_ffmpeg(&self.gpu_reset)
     }
 
@@ -718,10 +733,14 @@ impl Recorder {
                 if stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                let gpu_reset = me.gpu_reset.swap(false, Ordering::SeqCst);
+                let mut gpu_reset = me.gpu_reset.swap(false, Ordering::SeqCst);
                 let video_gone = me.video_gone.swap(false, Ordering::SeqCst);
                 // Taken, so the restart's halt doesn't log it a second time.
                 let tail = std::mem::take(&mut *err_tail.lock().unwrap());
+                if own && tail.contains(crate::capture::DRIVER_RESET) {
+                    gpu_reset = true;
+                    *me.last_reset.lock().unwrap() = Some((Instant::now(), true));
+                }
                 let last = tail.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or(&format!("{who} stopped")).to_string();
                 let peak = me.session.lock().unwrap().as_ref().and_then(|s| s.cap.as_ref()).map(|c| c.peak_mb()).unwrap_or(0);
                 if tail.contains("Cannot allocate memory") {
@@ -748,7 +767,8 @@ impl Recorder {
                 }
                 let own_broken = own && {
                     let there = crate::winutil::monitor_layout().iter().any(|m| m.device == monitor);
-                    give_up_on_own(me.own_worked.load(Ordering::SeqCst), me.failures.load(Ordering::SeqCst), gpu_reset, &tail, there)
+                    let driver = me.last_reset.lock().unwrap().is_some_and(|(at, _)| at.elapsed() < DRIVER_SETTLING);
+                    give_up_on_own(me.own_worked.load(Ordering::SeqCst), me.failures.load(Ordering::SeqCst), driver, &tail, there)
                 };
                 let delay = if own_broken {
                     util::log("warn", "recorder: Backtrack's own recorder doesn't work here, using ffmpeg until Backtrack restarts");
@@ -1332,9 +1352,9 @@ mod tests {
     /// is, and only given up on when that doesn't help.
     #[test]
     fn our_own_recorder_makes_way_for_ffmpeg_when_it_doesnt_work() {
-        use crate::capture::{CLOCK_CHANGED, DRIVER_RESET, MONITOR_GONE, NO_CARD};
+        use crate::capture::{CLOCK_CHANGED, MONITOR_GONE, NO_CARD};
         // How many restarts in a row it takes, if it ever happens.
-        let after = |worked, gpu_reset, said: &str, monitor| (0..50).find(|n| give_up_on_own(worked, *n, gpu_reset, said, monitor));
+        let after = |worked, driver, said: &str, monitor| (0..50).find(|n| give_up_on_own(worked, *n, driver, said, monitor));
         assert_eq!(after(false, false, "This card can't encode", true), Some(0));
         assert_eq!(after(true, false, "It stopped", true), Some(2));
         // Not its fault: ffmpeg wouldn't do any better.
@@ -1344,8 +1364,9 @@ mod tests {
         assert_eq!(after(false, false, MONITOR_GONE, true), Some(0));
         // A driver needs time to come back, but one that crashes each time is our doing.
         assert_eq!(after(true, true, "", true), Some(5));
-        assert_eq!(after(false, false, DRIVER_RESET, true), Some(5));
+        assert_eq!(after(true, true, "AMD's encoder: Init failed with error 1", true), Some(5));
         assert_eq!((after(true, false, NO_CARD, true), after(false, false, NO_CARD, true)), (Some(5), Some(0)));
+        assert_eq!(after(true, false, MONITOR_GONE, true), Some(5));
     }
 
     /// Hardware test, of Backtrack's own recorder as the app uses it: it records the screen (without showing anything)
@@ -1409,6 +1430,55 @@ mod tests {
         rec.stop();
     }
 
+    /// Hardware test: after a graphics driver crash Backtrack's own recorder is back within seconds, and people in a game
+    /// are told, as with ffmpeg. Whether it notices the crash itself and stops (the usual case), or hangs and gpu.rs
+    /// notices. The crash is made up; for a real one, see DEVELOPMENT.md.
+    ///   cargo test own_recorder -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs a graphics card and a screen"]
+    fn own_recorder_comes_back_after_a_driver_crash() {
+        let tools = crate::ffmpeg::locate().expect("ffmpeg");
+        let (_, r) = colour_test::monitors()[0];
+        let size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+        let cfg = RecorderSettings { own_recorder: true, mic_enabled: false, chat_app: String::new(), ..Default::default() };
+        let rec = Recorder::new();
+        let wait_for = |state: &str| {
+            let began = Instant::now();
+            while rec.state() != state {
+                assert!(began.elapsed().as_secs() < 15, "still {:?}", rec.status());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!("{state} after {:.1} s", began.elapsed().as_secs_f64());
+        };
+        let session = || rec.session.lock().unwrap().as_ref().unwrap().id;
+        let told = || rec.take_notice().map(|n| n.1).unwrap_or_default();
+        crate::capture::tests::FAILS.set(Some(crate::capture::tests::Fails::DriverReset));
+        rec.start(&tools, &cfg, size, Arc::new(|| {})).unwrap();
+        crate::capture::tests::FAILS.set(None);
+        wait_for("on");
+        let first = session();
+        wait_for("starting");
+        assert_eq!(rec.status().error.as_deref(), Some("Graphics driver reset · restarting"));
+        assert_eq!(told(), "Graphics driver reset");
+        // gpu.rs looks every 2 s, so it finds out later: before the restart, or just after. Neither starts it over.
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(rec.on_gpu_reset());
+        wait_for("on");
+        assert_eq!(told(), "Replay buffer back on");
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(rec.state() == "on" && rec.status().own_recorder && session() == first + 1, "{:?}", rec.status());
+
+        println!("one that hangs:");
+        *rec.last_reset.lock().unwrap() = None;
+        assert!(rec.on_gpu_reset());
+        wait_for("starting");
+        assert_eq!(told(), "Graphics driver reset");
+        wait_for("on");
+        assert_eq!(told(), "Replay buffer back on");
+        assert!(rec.status().own_recorder && session() == first + 2, "{:?}", rec.status());
+        rec.stop();
+    }
+
     /// Hardware test: on a PC where Backtrack's own recorder can't work, ffmpeg takes over at once, and turning the
     /// setting off and on again gives it another go.
     ///   cargo test own_recorder -- --ignored --nocapture
@@ -1429,9 +1499,9 @@ mod tests {
             println!("on after {:.1} s: {:?}", began.elapsed().as_secs_f64(), rec.status().encoder);
             rec.status()
         };
-        crate::capture::tests::BROKEN.set(true);
+        crate::capture::tests::FAILS.set(Some(crate::capture::tests::Fails::AtOnce));
         rec.start(&tools, &cfg, size, Arc::new(|| {})).unwrap();
-        crate::capture::tests::BROKEN.set(false);
+        crate::capture::tests::FAILS.set(None);
         let s = wait_until_on();
         assert!(!s.own_recorder && s.own_recorder_error.as_deref().is_some_and(|e| e.contains("wrong arguments")), "{s:?}");
         assert_eq!(rec.take_notice().map(|n| n.1), Some("Recording with FFmpeg".to_string()));

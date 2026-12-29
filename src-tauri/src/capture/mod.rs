@@ -103,7 +103,11 @@ pub fn command(job: &Job) -> std::process::Command {
     // Under test this program is the test runner: one of its tests is the recorder then.
     #[cfg(test)]
     c.args(["--exact", "capture::tests::the_recorder_itself", "--ignored", "--nocapture"])
-        .env("BACKTRACK_TEST_RECORDER", if tests::BROKEN.get() { FLAG.to_string() } else { job.to_args().join("\n") });
+        .env("BACKTRACK_TEST_RECORDER", if tests::FAILS.get() == Some(tests::Fails::AtOnce) { FLAG.to_string() } else { job.to_args().join("\n") });
+    #[cfg(test)]
+    if tests::FAILS.get() == Some(tests::Fails::DriverReset) {
+        c.env("BACKTRACK_TEST_RESET", "4");
+    }
     c.creation_flags(CREATE_NO_WINDOW).stdin(std::process::Stdio::null());
     c
 }
@@ -395,9 +399,16 @@ fn record_sound(pipe: &str, mut encoder: aac::Aac, track: usize, out: &Mutex<Mix
 pub(crate) mod tests {
     use super::*;
 
+    /// How the recorders this thread starts go wrong.
+    #[derive(Clone, Copy, PartialEq)]
+    pub(crate) enum Fails {
+        AtOnce,
+        /// After a few seconds, as they do when the graphics driver crashes.
+        DriverReset,
+    }
+
     thread_local! {
-        /// Recorders this thread starts don't work.
-        pub(crate) static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static FAILS: std::cell::Cell<Option<Fails>> = const { std::cell::Cell::new(None) };
     }
 
     /// Not a test: the recorder's process, when a test of the whole recorder starts one (see `command`).
@@ -444,10 +455,11 @@ pub(crate) mod tests {
         std::fs::write(file, &bytes[start..]).map_err(|e| e.to_string())
     }
 
-    /// An encoder that takes its time, as one does on a graphics card busy with a game.
+    /// An encoder that takes its time, as one does on a graphics card busy with a game, or whose driver crashes.
     struct Slow {
         real: Box<dyn Encoder>,
         each: Duration,
+        crash: Option<Instant>,
     }
 
     impl Encoder for Slow {
@@ -456,20 +468,23 @@ pub(crate) mod tests {
         }
 
         fn next(&mut self) -> Res<Option<encode::Picture>> {
+            if self.crash.is_some_and(|at| Instant::now() > at) {
+                return Err(DRIVER_RESET.into());
+            }
             let p = self.real.next()?;
-            if p.is_some() {
+            if p.is_some() && !self.each.is_zero() {
                 std::thread::sleep(self.each);
             }
             Ok(p)
         }
     }
 
-    /// In a recorder started with BACKTRACK_TEST_SLOW: each picture takes that many ms.
+    /// In a recorder started with BACKTRACK_TEST_SLOW: each picture takes that many ms. With BACKTRACK_TEST_RESET: the
+    /// graphics driver crashes after that many seconds.
     pub(super) fn slowed_down(real: Box<dyn Encoder>) -> Box<dyn Encoder> {
-        match std::env::var("BACKTRACK_TEST_SLOW").ok().and_then(|v| v.parse().ok()) {
-            Some(ms) => Box::new(Slow { real, each: Duration::from_millis(ms) }),
-            None => real,
-        }
+        let number = |name| std::env::var(name).ok().and_then(|v| v.parse().ok());
+        let (slow, crash) = (number("BACKTRACK_TEST_SLOW"), number("BACKTRACK_TEST_RESET"));
+        Box::new(Slow { real, each: Duration::from_millis(slow.unwrap_or(0)), crash: crash.map(|s| Instant::now() + Duration::from_secs(s)) })
     }
 
     /// Hardware test: with an encoder that manages about 50 frames a second instead of 60, the clip misses frames but
