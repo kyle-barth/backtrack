@@ -13,6 +13,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
   - To record NVENC below the monitor's own size, FFmpeg's `scale_d3d11` resizes on the GPU. It's broken in FFmpeg 8.1 to 9.0 at least (Direct3D refuses its textures), so `recorder.rs` tries it with one frame first, and if it fails NVENC gets its frames as AMD does: through Windows Graphics Capture, resized by Windows.
   - The stream is kept in RAM as MPEG-TS chunks that start on a keyframe.
   - Saving a clip copies the last N seconds into an MP4 without re-encoding.
+- **Backtrack's own screen recorder** (experimental, off by default: Settings → Experimental). It takes FFmpeg's place for recording the screen, and only for that; see [Our own screen recorder](#our-own-screen-recorder).
 - **Audio:**
   - WASAPI per-process loopback gives three tracks: Game (every app except the chat app), Voice chat (Discord) and Mic.
   - The tracks reach FFmpeg through named pipes, paced on a wall clock.
@@ -32,6 +33,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `src-tauri/src/media.rs` | Waveforms, per-track preview audio, keyframe index (with sizes), generated thumbnails |
 | `src-tauri/src/sys.rs` | Copying a file to the clipboard, Explorer, Discord, Recycle Bin |
 | `src-tauri/src/recorder.rs` | Replay buffer: the FFmpeg capture/encode pipeline, the in-RAM ring of keyframe chunks, saving clips |
+| `src-tauri/src/capture/` | Backtrack's own screen recorder: Windows Graphics Capture, the GPU encoders (AMF, NVENC, Media Foundation), AAC and MPEG-TS |
 | `src-tauri/src/audio.rs` | WASAPI capture for Game / Voice chat / Mic, streamed to FFmpeg over named pipes |
 | `src-tauri/src/rec_app.rs` | Recorder commands, global hotkeys, tray, the corner pop-up, the status pump |
 | `src-tauri/src/winutil.rs` | Foreground-game detection, local time, the chime, start with Windows |
@@ -40,6 +42,26 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `tools/stage-ffmpeg.ps1` | Puts the pinned, checksum-verified FFmpeg build that the installer ships into `src-tauri/ffmpeg/` |
 | `src-tauri/tauri.installer.conf.json` | Installer-only Tauri settings (NSIS, per-user, bundled FFmpeg), merged in by `--config` |
 | `src-tauri/installer-hooks.nsh` | Installer hooks: stop the app and its FFmpeg before files are replaced; clean up on uninstall |
+
+## Our own screen recorder
+
+`src-tauri/src/capture/` does what `recorder.rs` otherwise has FFmpeg do, and writes the same kind of stream, so the ring buffer, saving and restarting are the same for both. It's a process of its own, like FFmpeg: `backtrack.exe --record-screen …`. A graphics driver that crashes takes the recording with it, not the app.
+
+- **Picking frames** (`screen.rs`, `pace.rs`): Windows Graphics Capture hands over frames as the screen changes, and each 1/60 s of the clip gets the one nearest to it. A still screen repeats the last one.
+- **Colours and size** (`convert.rs`): shaders resize the frame and turn it into NV12, BT.709. The frames never leave the graphics card.
+- **Encoding** (`encode/`): each graphics card is tried in turn, the one the monitor is plugged into first.
+
+  | Card | First | If that fails |
+  |---|---|---|
+  | AMD | AMF (`amf.rs`) | Media Foundation |
+  | NVIDIA | NVENC (`nvenc.rs`) | Media Foundation |
+  | Intel | Media Foundation (`mf.rs`), which is Quick Sync | |
+
+  AMF and NVENC come with the graphics driver and are called directly, through the few declarations of theirs that are needed. There's nothing to install or to ship.
+- **When the card can't keep up:** the clip misses a frame here and there and stays on time (`slow_encoder` tests it).
+- **When it doesn't work:** if it never got going, or two restarts in a row didn't help (five after a graphics driver crash), FFmpeg records until Backtrack restarts or the setting is turned off and on. Settings → Experimental says why, and so does the log. The CPU encoder (x264) is always FFmpeg's.
+
+So far it has only been tested on AMD (an RX 7900 XTX, and a Ryzen's built-in graphics), not yet on an NVIDIA or Intel card.
 
 ## Requirements
 
@@ -81,10 +103,13 @@ The plain `cargo build` doesn't need FFmpeg staged: the bundle settings only app
 ```powershell
 cargo test                             # unit tests: export ladder, audio mix graph, date and keyframe parsing, performance guards
 cargo test -- --ignored --nocapture    # end to end on the clips in your own library: scan, waveform, two 20 MB exports
-cargo test colour -- --ignored --nocapture   # recorded colours match the screen (covers a monitor for ~10 s)
-cargo test frame_rate -- --ignored --nocapture --test-threads=1   # recordings don't drop frames (covers a monitor for ~2 min)
+cargo test colour -- --ignored --nocapture   # recorded colours match the screen (covers a monitor for ~20 s)
+cargo test frame_rate -- --ignored --nocapture --test-threads=1   # recordings don't drop frames (covers a monitor for ~3 min)
 cargo test probe -- --ignored          # the graphics-driver-reset probe (gpu.rs) works on this GPU
 cargo test d3d11_scaler -- --ignored --nocapture   # which way NVENC resizes with this ffmpeg (any GPU)
+cargo test every_encoder -- --ignored --nocapture  # our own recorder's encoders on each graphics card here (draws nothing on screen)
+cargo test own_recorder -- --ignored --nocapture --test-threads=1   # our own recorder: saves a clip, survives a crash, makes way for ffmpeg
+cargo test slow_encoder -- --ignored --nocapture   # our own recorder stays on time when the encoder can't keep up (45 s)
 ```
 
 Some unit tests guard against costs that once came back unnoticed. They need no GPU, screen or running app:
@@ -103,6 +128,8 @@ The frame-rate tests cover a monitor with a frame counter that changes on every 
 After a graphics driver crash the recorder gets itself going again: `gpu.rs` notices the reset (a small Direct3D device of Backtrack's own reports itself lost) and stops the recorder's ffmpeg, which may otherwise hang, still "recording". `recorder.rs` then restarts it with longer and longer waits (about four minutes in all) before it gives up and the app offers Restart Backtrack. To try it, with no game open, run `dxcap -forcetdr` in an administrator PowerShell (DXCap comes with Windows' optional Graphics Tools). The screen goes black for a moment, and the corner pop-up says "Graphics driver reset", then "Replay buffer back on". The page's restarting and failed states can be seen without a GPU: `index.html?mock=driverreset` and `?mock=driverfail`.
 
 `trim_bin/tests.rs` trims, restores and expires generated clips in a temp folder with the real ffmpeg, and starts again after a power cut at each step. Whatever happens, the full version has to survive until its 24 hours are up or it's deleted by hand.
+
+`every_encoder` sends numbered, coloured pictures through every encoder of every graphics card, and checks that they come out in order, once each and in the right colours. It's the quickest way to find out whether our own recorder works on a card. `BACKTRACK_TEST_GPU=<n>` picks one card. `own_recorder` records the screen (nothing is shown, and the clip is deleted) through the whole replay buffer. The colour and frame-rate tests cover both recorders.
 
 To run a debug build on its own data instead of your library, set `BACKTRACK_HOME` to an empty folder: settings, the store, the caches and the log all go there. Release builds ignore it.
 

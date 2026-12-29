@@ -26,8 +26,9 @@ dirs = "5"
 # Native (OLE) file drag out of the window, e.g. an export into a Discord chat. By the Tauri team (CrabNebula).
 drag = "2"
 tauri-plugin-updater = "2"
-# gpu.rs: notice a graphics driver reset (a Direct3D device of our own reports itself lost). The version Tauri uses.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi"] }
+# gpu.rs: notice a graphics driver reset (a Direct3D device of our own reports itself lost). capture/: Backtrack's own
+# screen recorder. The version Tauri uses.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Foundation_Metadata", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture"] }
 
 [dev-dependencies]
 # The release check that the installer's updater signature verifies against the app's public key (update.rs),

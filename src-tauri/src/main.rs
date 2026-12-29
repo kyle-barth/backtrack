@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod capture;
 mod export;
 mod ffmpeg;
 mod gpu;
@@ -686,6 +687,8 @@ fn log(level: String, msg: String) {
 }
 
 fn main() {
+    // This program is also its own screen recorder (capture/): then it isn't the app at all.
+    capture::main();
     // Restarted (rec_app::restart): wait for the old Backtrack to be gone first, or the single-instance check below
     // would hand this one straight back to it as it quits.
     let args: Vec<String> = std::env::args().collect();

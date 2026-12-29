@@ -189,6 +189,7 @@ recorder: {
   micEnabled: boolean;
   startWithWindows: boolean; // starts minimised to the tray with the buffer running
   autoUpdate: boolean;       // installed copies install a newer GitHub release when they start (default on)
+  ownRecorder: boolean;      // experimental: record with Backtrack's own screen recorder instead of FFmpeg (default off)
 }
 ```
 
@@ -206,6 +207,8 @@ type RecorderStatus = {
   encoder: string;                 // e.g. "AMD AMF · Radeon RX 7900 XTX"
   width: number; height: number; fps: number;
   fullSize: boolean;               // the chosen resolution couldn't be recorded, so width × height is the monitor's own size
+  ownRecorder: boolean;            // Backtrack's own recorder (experimental) is the one recording, not FFmpeg
+  ownRecorderError: string | null; // why FFmpeg is recording although Backtrack's own recorder is turned on
   game: string | null;             // what a clip saved right now would be named after
   micMuted: boolean;
   tracks: { name: "Game" | "Voice chat" | "Mic"; source: string; level: number /* 0..1 peak, last ~250 ms */; active: boolean }[];

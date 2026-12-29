@@ -59,6 +59,8 @@ pub struct RecorderSettings {
     pub start_with_windows: bool,
     /// Install a newer release from GitHub when Backtrack starts (installed copies only).
     pub auto_update: bool,
+    /// Experimental: record with Backtrack's own screen recorder (capture/) instead of ffmpeg.
+    pub own_recorder: bool,
 }
 
 impl Default for RecorderSettings {
@@ -82,6 +84,7 @@ impl Default for RecorderSettings {
             mic_enabled: true,
             start_with_windows: false,
             auto_update: true,
+            own_recorder: false,
         }
     }
 }
@@ -90,9 +93,9 @@ impl RecorderSettings {
     /// Settings that require restarting the capture pipeline when changed.
     pub fn pipeline_key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.buffer_secs, self.resolution, self.fps, self.bitrate_mbps, self.encoder, self.monitor,
-            self.chat_app, self.mic_device, self.mic_enabled
+            self.chat_app, self.mic_device, self.mic_enabled, self.own_recorder
         )
     }
 
@@ -198,6 +201,7 @@ mod tests {
         assert_eq!((r.buffer_secs, r.resolution, r.bitrate_mbps, r.monitor), (120, 1440, 40, 1));
         assert!(r.start_with_windows && !r.confirm);
         assert!(r.auto_update, "new setting: on by default");
+        assert!(!r.own_recorder, "experimental: off until someone turns it on");
         assert_eq!(r.hotkeys.save, "Alt+S", "missing hotkeys fall back to the defaults");
         assert_eq!(s.clip_dirs, vec!["D:\\Clips".to_string()]);
     }
