@@ -3,7 +3,7 @@
 //! Two small shaders do it on the graphics card. The same sums on every card, rather than each driver's own converter,
 //! so what's right on one is right on all; and the frame never leaves the card.
 
-use super::device::{system_function, Device};
+use super::device::{system_function, Device, Vendor};
 use super::{context, Res};
 use windows::core::PCSTR;
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
@@ -119,8 +119,8 @@ impl Converter {
                 d.CreateSamplerState(&desc, Some(&mut sampler))?;
                 let desc = D3D11_BUFFER_DESC { ByteWidth: 32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 d.CreateBuffer(&desc, None, Some(&mut numbers))?;
-                let targets = (0..count).map(|_| Target::new(d, size)).collect::<windows::core::Result<_>>()?;
-                let latest = Target::new(d, size)?;
+                let targets = (0..count).map(|_| Target::new(on, size)).collect::<windows::core::Result<_>>()?;
+                let latest = Target::new(on, size)?;
                 latest.blacken(&on.context);
                 Ok(Converter {
                     on: on.clone(), corner: corner.unwrap(), luma: luma.unwrap(), chroma: chroma.unwrap(),
@@ -181,11 +181,23 @@ impl Converter {
 }
 
 impl Target {
-    unsafe fn new(d: &ID3D11Device, (w, h): (u32, u32)) -> windows::core::Result<Target> {
+    unsafe fn new(on: &Device, size: (u32, u32)) -> windows::core::Result<Target> {
+        let drawn_on = D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0;
+        // NVIDIA's encoder now and then read a later picture than the one it was handed (about one in 550), unless they're
+        // marked as pictures for an encoder. A driver that doesn't take that mark together with the others does without it.
+        if on.vendor == Vendor::Nvidia {
+            if let Ok(marked) = Target::with(&on.device, size, drawn_on | D3D11_BIND_VIDEO_ENCODER.0) {
+                return Ok(marked);
+            }
+        }
+        Target::with(&on.device, size, drawn_on)
+    }
+
+    unsafe fn with(d: &ID3D11Device, (w, h): (u32, u32), flags: i32) -> windows::core::Result<Target> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_NV12,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, ..Default::default()
+            BindFlags: flags as u32, ..Default::default()
         };
         let mut texture = None;
         d.CreateTexture2D(&desc, None, Some(&mut texture))?;

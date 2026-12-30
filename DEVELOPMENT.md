@@ -70,7 +70,7 @@ What the recorder's process uses, next to FFmpeg's, on an RX 7900 XTX with a sma
 | Graphics card, 3D | 0.5% | 3.7% | 0.6% | 5.3% |
 | Graphics card, video encoder | 36% | 36% | 60% | 60% |
 
-So far it has only been tested on AMD (an RX 7900 XTX, and a Ryzen's built-in graphics), not yet on an NVIDIA or Intel card.
+So far it has been tested on AMD (an RX 7900 XTX, and a Ryzen's built-in graphics) and on NVIDIA (an RTX 3080), not yet on an Intel card.
 
 ## Requirements
 
