@@ -195,6 +195,8 @@ impl Drop for Mf {
         unsafe {
             let _ = self.encoder.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.encoder.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            // NVIDIA's still has a thread of its own at work then, and crashes if it's gone before that's done.
+            std::thread::sleep(Duration::from_millis(100));
             let _ = self.activate.ShutdownObject();
         }
     }
