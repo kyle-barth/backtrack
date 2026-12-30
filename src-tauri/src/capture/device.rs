@@ -72,6 +72,7 @@ fn text(wide: &[u16]) -> String {
 pub struct Device {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
+    pub vendor: Vendor,
 }
 
 // Direct3D 11 devices may be used from any thread, and their context too once it's protected (Device::new).
@@ -96,7 +97,7 @@ impl Device {
         if let Ok(d) = device.cast::<IDXGIDevice>() {
             unsafe { let _ = d.SetGPUThreadPriority(7); }
         }
-        Ok(Device { device, context: ctx })
+        Ok(Device { device, context: ctx, vendor: on.vendor })
     }
 
     /// Err once the graphics driver has crashed or been updated: everything made with this device is gone then.
