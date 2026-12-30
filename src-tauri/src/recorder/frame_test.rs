@@ -7,14 +7,15 @@
 //! The recorder's capture pipeline records it with the recorder's timing arguments, and the clip is decoded to count
 //! how many of its frames repeat the one before (a repeat is a visible hitch). That is compared with the repeats a
 //! recording can't avoid: the 60 fps slots in which the window presented nothing new.
-//! A second test does the same while the window keeps the GPU busy like a demanding game.
+//! A second test does the same while the window keeps the GPU busy like a demanding game. A third has the window stop, as a
+//! game does that starts to load: its last frame has to be the one the clip shows from then on.
 //!
 //! v0.4.0 had Windows deliver frames at most at the clip's rate, which held back frames that came a little early: it
 //! repeated a fifth of frames from a game at 144 fps with vsync off, and its clips of Rocket League stuttered. Its
 //! pipeline is recorded too, for comparison (printed, not checked). Backtrack's own recorder (capture/) is held to the
 //! same as ffmpeg.
 //!
-//! They cover a monitor for about three minutes (without taking focus); close Backtrack first, as a second capture of
+//! They cover a monitor for about four minutes (without taking focus); close Backtrack first, as a second capture of
 //! the same monitor changes the results:
 //!   cargo test frame_rate -- --ignored --nocapture --test-threads=1
 //! BACKTRACK_TEST_MONITOR=<index> picks the monitor (default 0, the recorder's numbering).
@@ -47,6 +48,8 @@ enum Pace {
     Vsync(u32),
     /// Present at this rate without vsync, like a game with vsync off.
     Fps(f64),
+    /// The same, but only for this many seconds.
+    Until(f64, f64),
     /// Present as fast as the GPU allows without vsync, copying a 128 MB texture this many times a frame to keep the
     /// GPU busy, like a demanding uncapped game.
     Loaded(u32),
@@ -138,7 +141,11 @@ fn show_counter(monitor: isize, r: RECT, pace: Pace, stop: Arc<AtomicBool>, pres
             }
             match pace {
                 Pace::Vsync(n) => chain.Present(n, DXGI_PRESENT(0)).ok()?,
-                Pace::Fps(fps) => {
+                Pace::Until(_, secs) if start.elapsed().as_secs_f64() > secs => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Pace::Fps(fps) | Pace::Until(fps, _) => {
                     // Wait for this frame's time (spinning: Windows' sleep is too coarse), then present at once.
                     let due = start + Duration::from_secs_f64((k + 1) as f64 / fps);
                     while Instant::now() < due {
@@ -219,14 +226,8 @@ fn record_with_ffmpeg(tools: &Tools, src: &str, rest: &[String], secs: u32, ts: 
     Ok(())
 }
 
-/// Record `secs` s of the monitor while the window presents, and count repeated frames.
-fn record(tools: &Tools, how: &How, (w, mon_w): (u32, u32), secs: u32, presents: &Presents, ts: &Path) -> Result<Smoothness, String> {
-    let started = Instant::now();
-    match how {
-        How::Ffmpeg(src, rest) => record_with_ffmpeg(tools, src, rest, secs, ts)?,
-        How::Own(job) => crate::capture::tests::record_to(&crate::capture::Job { t0: SystemTime::now(), ..job.clone() }, secs, ts)?,
-    }
-    let ended = Instant::now();
+/// What the window's frame counter said in each frame of a recording of `secs` s.
+fn read_counters(tools: &Tools, (w, mon_w): (u32, u32), secs: u32, ts: &Path) -> Result<Vec<u32>, String> {
     // The counter's squares, scaled like the recording, each averaged to one grey value, read back as bits.
     let side = (SQUARE as u32 * w / mon_w).max(4);
     let crop = format!("crop={}:{side}:0:0,scale={BITS}:1:flags=area,format=gray", side * BITS as u32);
@@ -235,6 +236,18 @@ fn record(tools: &Tools, how: &How, (w, mon_w): (u32, u32), secs: u32, presents:
     if counters.len() < (FPS * secs / 2) as usize {
         return Err(format!("decoding failed: {}", String::from_utf8_lossy(&dec.stderr).lines().next().unwrap_or("")));
     }
+    Ok(counters)
+}
+
+/// Record `secs` s of the monitor while the window presents, and count repeated frames.
+fn record(tools: &Tools, how: &How, (w, mon_w): (u32, u32), secs: u32, presents: &Presents, ts: &Path) -> Result<Smoothness, String> {
+    let started = Instant::now();
+    match how {
+        How::Ffmpeg(src, rest) => record_with_ffmpeg(tools, src, rest, secs, ts)?,
+        How::Own(job) => crate::capture::tests::record_to(&crate::capture::Job { t0: SystemTime::now(), ..job.clone() }, secs, ts)?,
+    }
+    let ended = Instant::now();
+    let counters = read_counters(tools, (w, mon_w), secs, ts)?;
     // Skip the first half second (the capture starting up).
     let counters = &counters[(FPS / 2) as usize..];
     let (mut repeated, mut run, mut longest) = (0, 0, 0);
@@ -295,7 +308,7 @@ fn check(tools: &Tools, variants: &[Variant], (hmon, rect): (isize, RECT), sizes
     std::thread::sleep(Duration::from_millis(1500));
     let what = match pace {
         Pace::Vsync(n) => format!("every {n} refresh"),
-        Pace::Fps(_) => "vsync off".into(),
+        Pace::Fps(_) | Pace::Until(..) => "vsync off".into(),
         Pace::Loaded(copies) => format!("vsync off, GPU busy with {copies} copies a frame"),
     };
     let mut failures = Vec::new();
@@ -359,6 +372,36 @@ fn frame_rate_recording_keeps_every_frame() {
     let failures: Vec<String> = paces.into_iter().filter_map(|pace| check(&tools, &variants, monitor, sizes, pace, SECS, &dir)).collect();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "recordings repeat frames the window drew:\n{}", failures.join("\n"));
+}
+
+/// The window stops after a while, each time at another point of a slot. Backtrack's own recorder only has Windows copy
+/// the frames a clip can show (capture/pace.rs), and counts on it handing over the newest one there was no room for as soon
+/// as there is. Microsoft doesn't say that it does.
+#[test]
+#[ignore]
+fn frame_rate_zero_shows_the_last_frame() {
+    let Setup { tools, monitor: (hmon, rect), sizes, variants, dir } = setup();
+    let mut failures = Vec::new();
+    for i in 0..8 {
+        let (stop, presents) = (Arc::new(AtomicBool::new(false)), Presents::default());
+        let window = show_counter(hmon, rect, Pace::Until(124.0 + 2.5 * i as f64, 3.5), stop.clone(), presents.clone());
+        std::thread::sleep(Duration::from_millis(1500));
+        let ts = dir.join("stops.ts");
+        for (name, how, _) in variants.iter().filter(|v| matches!(v.1, How::Own(_))) {
+            let recorded = record(&tools, how, sizes, 3, &presents, &ts).and_then(|_| read_counters(&tools, sizes, 3, &ts));
+            let presents = presents.lock().unwrap();
+            assert!(presents.last().unwrap().elapsed() > Duration::from_millis(800), "the window didn't stop in time");
+            let (last, shown) = ((presents.len() as u32 - 1) % (1 << BITS), recorded.map(|r| r[r.len() - 1]));
+            println!("  {} the window stopped on frame {last}, {name}: {shown:?}", if shown == Ok(last) { "ok  " } else { "FAIL" });
+            if shown != Ok(last) {
+                failures.push(format!("{name}: {last} was last, not {shown:?}"));
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        window.join().unwrap().expect("test window");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "the clip stays on an older frame:\n{}", failures.join("\n"));
 }
 
 /// The same with the GPU kept busy like a demanding game: BACKTRACK_TEST_LOAD=<copies a frame> (default 12, ~220 fps

@@ -10,6 +10,9 @@
 //! tear.) Counted as frames, the copies took the place of real ones: a clip at 120 fps of a game at 110 repeated one
 //! frame in eight for nothing. So the graphics card looks what's in them (convert.rs).
 
+use super::screen::POOL;
+use std::collections::VecDeque;
+
 /// What a slot shows.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Fill {
@@ -73,6 +76,11 @@ impl Pacer {
         self.next = Some(next);
     }
 
+    /// The first slot that isn't settled.
+    pub fn next(&self) -> u64 {
+        self.next.unwrap_or(0)
+    }
+
     /// How far (seconds) the next slot is behind `t`; negative while it's still to come.
     pub fn behind(&self, t: f64) -> f64 {
         self.next.map_or(0.0, |n| t - n as f64 / self.fps)
@@ -82,6 +90,132 @@ impl Pacer {
     /// no time left to wait for anything.
     pub fn late(&self, slot: u64, t: f64) -> bool {
         t - slot as f64 / self.fps > LATE_SECS + 2.0 / self.fps
+    }
+}
+
+/// Whether Windows may hand over every frame it has, or one for each slot.
+///
+/// It copies each of them on the graphics card, and that costs a game which needs the whole card about a third of a
+/// millisecond a time (at 3440x1440). A game at 240 fps has four for every one that a clip at 60 can show. So while a
+/// game has plenty, Windows gets room for one when a slot's time begins, and then none until the next slot's. Slots
+/// that get nothing new show there isn't plenty after all: then it's every frame again, for a while.
+pub struct Gate {
+    fps: f64,
+    /// One for each slot: the slots still waiting for theirs, and the next one to ask for. None: every frame.
+    one: Option<(VecDeque<u64>, u64)>,
+    /// The slot that began with.
+    since: u64,
+    /// How many slots got nothing new, in the second that began with the first number.
+    dull: (u64, u32),
+    /// The slot since which it's been waiting for Windows to run out of room, which is how that begins.
+    filling: Option<u64>,
+    /// Every frame: how many have come, in how many slots.
+    frames: u32,
+    slots: u32,
+    /// One for each slot didn't work: not again before this slot, and how many slots to wait the next time.
+    not_before: u64,
+    pause: u64,
+}
+
+/// How many slots may wait for their frame at a time. On a busy card a frame takes longer than a slot lasts to get here.
+const WAITING: usize = 3;
+/// How many slots it may take until Windows has run out of room. With plenty of frames it's two.
+const FILLING: u64 = 6;
+
+impl Gate {
+    pub fn new(fps: u32) -> Gate {
+        Gate { fps: fps as f64, one: None, since: 0, dull: (0, 0), filling: None, frames: 0, slots: 0, not_before: 0, pause: fps as u64 }
+    }
+
+    pub fn one_each(&self) -> bool {
+        self.one.is_some()
+    }
+
+    /// A frame arrived. The slot it was asked for, if it's one for each.
+    pub fn frame(&mut self) -> Option<u64> {
+        self.frames += 1;
+        self.one.as_mut().and_then(|(waiting, _)| waiting.pop_front())
+    }
+
+    /// A slot was settled.
+    pub fn settled(&mut self) {
+        self.slots += 1;
+    }
+
+    /// How many of the `held` frames Windows can have the room of back, the oldest first. It's `t` seconds in, `next` is the
+    /// first slot that isn't settled, and Windows has room for `POOL` frames in all.
+    pub fn give_back(&mut self, held: usize, t: f64, next: u64) -> usize {
+        if let Some((waiting, ask)) = &mut self.one {
+            if t < (*ask as f64 - 0.5) / self.fps {
+                return 0;
+            }
+            if waiting.len() < WAITING {
+                waiting.push_back(*ask);
+                *ask += 1;
+                return 1;
+            }
+            self.every_frame(next);
+        } else if self.plenty(next) {
+            // None, until it has no room left. From then on it's one for each slot.
+            if held >= POOL {
+                let ask = next.max((t * self.fps + 0.5).max(0.0) as u64 + 1);
+                (self.one, self.since, self.dull, self.filling) = (Some((VecDeque::new(), ask)), ask, (ask, 0), None);
+                return 0;
+            }
+            if next < *self.filling.get_or_insert(next) + FILLING {
+                return 0;
+            }
+            self.every_frame(next);
+        }
+        // All but the latest, which the next slot may need.
+        held.saturating_sub(1)
+    }
+
+    /// When `give_back` has to be asked again at the latest.
+    pub fn opens(&self) -> Option<f64> {
+        self.one.as_ref().map(|(_, ask)| (*ask as f64 - 0.5) / self.fps)
+    }
+
+    /// Whether there have been plenty of frames for half a second.
+    fn plenty(&mut self, next: u64) -> bool {
+        if (self.slots as f64) < self.fps / 2.0 {
+            return false;
+        }
+        let plenty = self.frames * 2 >= self.slots * 3 && next >= self.not_before;
+        if !plenty {
+            self.start_over();
+        }
+        plenty
+    }
+
+    /// Every frame, and count again from here. For when Windows has new textures too, all of them free: what it was asked for
+    /// with the old ones no longer counts.
+    pub fn start_over(&mut self) {
+        (self.one, self.filling, self.frames, self.slots) = (None, None, 0, 0);
+    }
+
+    /// A slot got nothing new. In the first half second that settles it. Later on it happens now and then, and only more
+    /// than one in fifty is too many.
+    pub fn nothing_new(&mut self) {
+        let Some(next) = self.one.as_ref().map(|(_, next)| *next) else { return };
+        if (next - self.dull.0) as f64 > self.fps {
+            self.dull = (next, 0);
+        }
+        self.dull.1 += 1;
+        if ((next - self.since) as f64) < self.fps / 2.0 || self.dull.1 as f64 > self.fps / 50.0 {
+            self.every_frame(next);
+        }
+    }
+
+    /// One for each slot isn't enough now. The more often that happens, the longer until it's tried again.
+    fn every_frame(&mut self, next: u64) {
+        let second = self.fps as u64;
+        if self.one_each() && next > self.since + second * 5 {
+            self.pause = second;
+        }
+        self.not_before = next + self.pause;
+        self.pause = (self.pause * 2).min(second * 60);
+        self.start_over();
     }
 }
 
@@ -198,6 +332,174 @@ mod tests {
             (1.7444, 288), (1.7446, 289), (1.7527, 289),
         ]);
         assert_eq!(got, [285, 285, 286, 287, 288, 289]);
+    }
+
+    /// The camera's loop (mod.rs) with a game that has a new frame `game(t)` times a second (0: it stands still), each of
+    /// which Windows hands over `times` times, `delay` s after the game had it. Windows has room for `room` frames; the
+    /// newest one there was no room for comes as soon as there is. Returns, for each second, how many frames Windows copied,
+    /// how many slots showed nothing new, and how many frames behind the game the clip was at the end.
+    fn play_in(room: usize, fps: u32, secs: u32, times: u32, delay: f64, game: impl Fn(f64) -> f64) -> Vec<(u32, u32, u32)> {
+        let (mut gate, mut pacer) = (Gate::new(fps), Pacer::new(fps));
+        let (mut held, mut due, mut handed) = (Vec::new(), 0.0, 0u32);
+        let (mut coming, mut waits): (VecDeque<(f64, u32)>, _) = (VecDeque::new(), None);
+        let (mut shown, mut seen) = (u32::MAX, vec![(0, 0, 0); secs as usize]);
+        for tick in 0..secs as u64 * 10_000 {
+            let t = tick as f64 / 10_000.0;
+            let mut slots = Vec::new();
+            held.drain(..gate.give_back(held.len(), t, pacer.next()));
+            if game(t) == 0.0 {
+                due = t;
+            } else if t >= due {
+                due += 1.0 / game(t) / times as f64;
+                waits = Some(handed / times);
+                handed += 1;
+            }
+            if held.len() + coming.len() < room {
+                if let Some(what) = waits.take() {
+                    coming.push_back((t, what));
+                    seen[t as usize].0 += 1;
+                }
+            }
+            while coming.front().is_some_and(|c| c.0 + delay <= t) {
+                let (at, what) = coming.pop_front().unwrap();
+                let at = gate.frame().map_or(at, |slot| slot as f64 / fps as f64);
+                pacer.arrived(at, |_, fill| slots.push(fill));
+                for fill in slots.drain(..) {
+                    gate.settled();
+                    let left = held.last().copied().unwrap_or(what);
+                    let now = if fill == Fill::New && (gate.one_each() || left == shown) { what } else { left };
+                    if now == shown {
+                        seen[t as usize].1 += 1;
+                        gate.nothing_new();
+                    }
+                    shown = now;
+                }
+                held.push(what);
+            }
+            pacer.tick(t, |_, fill| slots.push(fill));
+            for _ in slots {
+                gate.settled();
+                let latest = *held.last().expect("a frame to show");
+                seen[t as usize].1 += (latest == shown) as u32;
+                shown = latest;
+            }
+            held.drain(..gate.give_back(held.len(), t, pacer.next()));
+            seen[t as usize].2 = ((handed.max(1) - 1) / times).wrapping_sub(shown);
+        }
+        seen
+    }
+
+    fn play(fps: u32, secs: u32, times: u32, delay: f64, game: impl Fn(f64) -> f64) -> Vec<(u32, u32, u32)> {
+        play_in(POOL, fps, secs, times, delay, game)
+    }
+
+    #[test]
+    fn a_fast_game_has_only_the_frames_copied_that_the_clip_can_show() {
+        for (fps, game) in [(60, 144.0), (60, 240.0), (120, 240.0), (120, 400.0), (30, 100.0)] {
+            // They get here right away, or three frames later: as far as a game gets ahead of a card that's fully busy.
+            for delay in [0.001, 3.0 / game] {
+                let seen = play(fps, 10, 1, delay, |_| game);
+                for (copied, dull, _) in &seen[2..] {
+                    assert!(*copied <= fps + 1 && *dull == 0, "{game} fps, clip {fps}, {delay} s late: {seen:?}");
+                }
+            }
+        }
+    }
+
+    /// With frames that come twice, a game can look as if it had plenty when it hasn't. That's found out, each time it's
+    /// tried, and no more than a few slots go without anything new for it.
+    #[test]
+    fn a_game_without_frames_to_spare_has_them_all_copied() {
+        for (fps, game, times) in [(60, 60.0, 1), (60, 75.0, 1), (120, 144.0, 1), (60, 40.0, 1), (120, 99.0, 2), (60, 58.0, 2), (60, 45.0, 2)] {
+            for delay in [0.001, 0.004, 0.009] {
+                let seen = play(fps, 60, times, delay, |_| game);
+                let (copied, dull) = seen.iter().fold((0, 0), |a, s| (a.0 + s.0, a.1 + s.1));
+                let needless = dull as f64 - (fps as f64 - game).max(0.0) * 60.0;
+                assert!(copied as f64 > game * times as f64 * 60.0 * 0.94, "{game} fps, clip {fps}: {copied} copied, {seen:?}");
+                assert!(needless < fps as f64 * 60.0 * 0.01, "{game} fps, clip {fps}: {needless} for nothing, {seen:?}");
+            }
+        }
+    }
+
+    /// A game that slows down gets every frame copied again right away, and one that's fast again only what's needed.
+    #[test]
+    fn it_follows_a_game_that_slows_down_and_speeds_up() {
+        let seen = play(60, 20, 1, 0.002, |t| if (5.0..10.0).contains(&t) { 45.0 } else { 240.0 });
+        assert!(seen[1..5].iter().all(|s| s.0 <= 61), "{seen:?}");
+        assert!(seen[6..10].iter().all(|s| (44..=46).contains(&s.0)), "all of a slow game's frames: {seen:?}");
+        assert!(seen[13..].iter().all(|s| s.0 <= 61 && s.1 == 0), "{seen:?}");
+    }
+
+    /// Whatever goes on, Windows never ends up without room for good: that would freeze the clip.
+    #[test]
+    fn windows_always_gets_room_again() {
+        let mut dice = 7u64;
+        for _ in 0..300 {
+            let mut roll = |n: u64| {
+                dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (dice >> 33) % n
+            };
+            let (fps, times, delay) = ([30, 60, 120, 144][roll(4) as usize], 1 + roll(2) as u32, roll(20) as f64 / 1000.0);
+            let speeds: Vec<f64> = (0..12).map(|_| 20.0 + roll(300) as f64).collect();
+            let seen = play(fps, 12, times, delay, |t| speeds[t as usize % 12]);
+            for (second, (copied, ..)) in seen.iter().enumerate() {
+                let least = (speeds[second].min(fps as f64) * 0.5) as u32;
+                assert!(*copied >= least, "second {second}: {copied} frames of {:.0}, clip {fps}, {times}x, {delay} s: {seen:?}", speeds[second]);
+            }
+        }
+    }
+
+    /// What a game showed last before it stopped, when it starts to load for example, is what the clip shows then.
+    #[test]
+    fn a_game_that_stops_leaves_its_last_frame_in_the_clip() {
+        for (fps, game) in [(60, 240.0), (60, 230.0), (120, 330.0), (30, 144.0), (60, 60.0), (60, 75.0)] {
+            for (times, delay) in [(1, 0.001), (1, 0.009), (2, 0.004)] {
+                let seen = play(fps, 9, times, delay, |t| if (5.0..7.5).contains(&t) { 0.0 } else { game });
+                assert_eq!(seen[6].2, 0, "{game} fps, clip {fps}, {times}x, {delay} s: {seen:?}");
+                assert!(seen[8].0 as f64 >= game.min(fps as f64) - 2.0, "and it goes on: {seen:?}");
+            }
+        }
+    }
+
+    /// If Windows kept one of its textures to itself, it would never run out of room with all of them held here. Then it
+    /// has to be every frame, and the clip mustn't stand still for more than a moment while that's found out.
+    #[test]
+    fn it_gives_up_when_windows_doesnt_run_out_of_room() {
+        let seen = play_in(POOL - 1, 60, 300, 1, 0.002, |_| 240.0);
+        let dull: u32 = seen.iter().map(|s| s.1).sum();
+        assert!(seen.iter().all(|s| s.0 > 60 && s.1 <= 10) && dull < 100, "{dull} for nothing: {seen:?}");
+    }
+
+    /// With new textures, none of which it has had, Windows needs no asking.
+    #[test]
+    fn a_new_size_starts_it_over() {
+        let mut gate = Gate::new(60);
+        for slot in 0..200 {
+            (0..4).for_each(|_| _ = gate.frame());
+            gate.settled();
+            gate.give_back(POOL, slot as f64 / 60.0, slot);
+        }
+        assert!(gate.one_each());
+        gate.start_over();
+        assert_eq!((gate.frame(), gate.opens(), gate.give_back(POOL, 4.0, 240)), (None, None, POOL - 1));
+    }
+
+    /// When it keeps turning out not to be enough, it's tried less and less often.
+    #[test]
+    fn nothing_new_too_often_means_every_frame_for_longer_and_longer() {
+        let (mut gate, mut tries) = (Gate::new(60), Vec::new());
+        for slot in 0..60 * 600u64 {
+            (0..4).for_each(|_| _ = gate.frame());
+            gate.settled();
+            gate.give_back(POOL, slot as f64 / 60.0, slot);
+            if gate.one_each() {
+                tries.push(slot / 60);
+                gate.nothing_new();
+                assert!(!gate.one_each());
+            }
+        }
+        let waits: Vec<u64> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(waits.windows(2).all(|w| w[1] + 1 >= w[0]) && *waits.last().unwrap() >= 60 && tries.len() < 20, "{tries:?}");
     }
 
     /// Nothing arrives while the screen is still: the slots show the last frame again, but not before a late one has had

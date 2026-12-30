@@ -6,6 +6,7 @@
 
 use super::device::{system_function, Device, Vendor};
 use super::{context, Res};
+use std::collections::VecDeque;
 use windows::core::PCSTR;
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D11::*;
@@ -14,7 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 /// How many places in a picture to look at (across, down) for anything new.
 const LOOKS: (u32, u32) = (64, 36);
 /// Answers the graphics card may still be working on.
-const QUESTIONS: usize = 4;
+const QUESTIONS: usize = 8;
 
 const SHADERS: &str = r"
 Texture2D screen : register(t0);
@@ -89,6 +90,8 @@ pub struct Converter {
     /// Asked in turn: does this frame show anything new?
     questions: Vec<ID3D11Predicate>,
     turn: usize,
+    /// Those whose answer is wanted here as well (see `news`), the oldest first.
+    open: VecDeque<usize>,
 }
 
 /// A picture for the encoder, and its two planes to draw on.
@@ -173,7 +176,7 @@ impl Converter {
                 let questions = (0..QUESTIONS).map(question).collect::<windows::core::Result<_>>()?;
                 Ok(Converter {
                     on: on.clone(), corner: corner.unwrap(), luma: luma.unwrap(), chroma: chroma.unwrap(), look: look.unwrap(), differs: differs.unwrap(),
-                    sampler: sampler.unwrap(), numbers: numbers.unwrap(), size, targets, before, questions, turn: 0,
+                    sampler: sampler.unwrap(), numbers: numbers.unwrap(), size, targets, before, questions, turn: 0, open: VecDeque::new(),
                 })
             })()
         }
@@ -207,6 +210,33 @@ impl Converter {
         }
         self.send_off();
         Ok(())
+    }
+
+    /// Draw a frame on picture `to`, whatever it shows. `news` says later whether that was anything the last picture didn't.
+    pub fn draw_and_ask(&mut self, new: Shot, to: usize) -> Res<()> {
+        let _alone = self.on.alone();
+        unsafe {
+            self.set_up(new)?;
+            if self.open.len() < QUESTIONS - 1 {
+                self.open.push_back(self.turn % QUESTIONS);
+                self.ask(to);
+            }
+            self.paint(new.1, to);
+        }
+        self.send_off();
+        Ok(())
+    }
+
+    /// The next answer to `draw_and_ask`, if the card has it by now.
+    pub fn news(&mut self) -> Option<bool> {
+        let q = &self.questions[*self.open.front()?];
+        // Stays as it is while there's no answer: that isn't an error.
+        let mut any = -1i32;
+        let _ = unsafe { self.on.context.GetData(q, Some((&mut any as *mut i32).cast()), 4, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32) };
+        (any >= 0).then(|| {
+            self.open.pop_front();
+            any > 0
+        })
     }
 
     /// Now, not when the queue is full: the encoder is about to read the picture, in the driver, past Direct3D.
