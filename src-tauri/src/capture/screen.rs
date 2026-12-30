@@ -22,9 +22,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
-/// Windows gives a frame's texture back to be drawn on again once it's closed. One is kept back at times (pace.rs)
-/// while the next ones arrive.
-const POOL: i32 = 4;
+/// How many frames there's room for. Windows copies the next one to a texture that's free: one it never used, or one of a
+/// frame that's been closed. When there is none, it leaves the frame out.
+pub const POOL: usize = 4;
 
 /// Signalled when a frame has arrived, or the time is up.
 struct Signal(HANDLE);
@@ -56,6 +56,8 @@ pub struct Frame {
     pub size: (u32, u32),
     /// When it was on screen, in 100 ns on the performance counter's clock.
     pub at: i64,
+    /// The game changed the screen's resolution: from the next frame on, Windows has new textures, all of them free.
+    pub last_of_its_size: bool,
 }
 
 impl Frame {
@@ -83,7 +85,7 @@ impl Screen {
             let device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
             let item: GraphicsCaptureItem = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForMonitor(monitor)?;
             let size = item.Size()?;
-            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL, size)?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL as i32, size)?;
             let arrived = Arc::new(Signal(CreateEventW(None, false, false, None)?));
             let closed = Arc::new(AtomicBool::new(false));
             let signal = arrived.clone();
@@ -129,18 +131,19 @@ impl Screen {
         // No frame is an error here too, so there's no telling them apart.
         let Ok(frame) = self.pool.TryGetNextFrame() else { return Ok(None) };
         let fail = context("Couldn't read a screen frame");
-        let (frame, now) = (|| {
+        let (mut frame, now) = (|| {
             let now = frame.ContentSize()?;
             let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
             let at = frame.SystemRelativeTime()?.Duration;
             let size = (now.Width.min(self.size.Width).max(1) as u32, now.Height.min(self.size.Height).max(1) as u32);
-            Ok((Frame { frame, texture, size, at }, now))
+            Ok((Frame { frame, texture, size, at, last_of_its_size: false }, now))
         })()
         .map_err(fail)?;
-        // The game changed the screen's resolution: the next frames get textures that fit.
+        // The next frames get textures that fit.
         if now != self.size && now.Width > 0 && now.Height > 0 {
+            frame.last_of_its_size = true;
             self.size = now;
-            self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL, now).map_err(context("Couldn't follow the new screen size"))?;
+            self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL as i32, now).map_err(context("Couldn't follow the new screen size"))?;
         }
         Ok(Some(frame))
     }

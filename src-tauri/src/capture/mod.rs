@@ -24,7 +24,7 @@ use convert::Converter;
 use device::{Adapter, Device, Vendor};
 use encode::{Encoder, Video};
 use mixer::Mixer;
-use pace::{Fill, Pacer, PAIR};
+use pace::{Fill, Gate, Pacer, PAIR};
 use screen::{Frame, Screen};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -222,7 +222,8 @@ fn run(job: &Job, out: impl Write + Send) -> Res<()> {
             let (mut encoder, todo, done) = (encoder, todo, done);
             encode_pictures(&mut *encoder, &todo, &done, mixer, video).unwrap_or_else(|e| give_up(&card.check().err().unwrap_or(e)))
         });
-        let mut camera = Camera { job, device, screen, converter, work, free, idle: (0..PICTURES).collect(), kept: None };
+        let gate = Gate::new(job.fps);
+        let mut camera = Camera { job, device, screen, converter, work, free, idle: (0..PICTURES).collect(), held: VecDeque::new(), gate };
         camera.film(&name).unwrap_or_else(|e| give_up(&card2.check().err().unwrap_or(e)));
     });
     Ok(())
@@ -238,8 +239,9 @@ struct Camera<'a> {
     free: Receiver<usize>,
     /// Pictures nobody's using, the one used longest ago first.
     idle: VecDeque<usize>,
-    /// The frame that came last.
-    kept: Option<Frame>,
+    /// Frames that aren't closed, the one that came last at the end.
+    held: VecDeque<Frame>,
+    gate: Gate,
 }
 
 impl Camera<'_> {
@@ -249,16 +251,19 @@ impl Camera<'_> {
         let mut started = false;
         let began = Instant::now();
         let mut clock = Clock::new();
+        let nap = (1.0 / self.job.fps as f64).max(0.004);
         loop {
-            self.screen.wait((1.0 / self.job.fps as f64).max(0.004));
+            let now = clock.seconds_since(self.job.t0, screen::counter())?;
+            self.screen.wait(self.gate.opens().map_or(nap, |at| (at - now).clamp(0.0, nap)));
             let now = clock.seconds_since(self.job.t0, screen::counter())?;
             // After the PC has slept, say: filling hours with one picture helps no one.
             if pacer.behind(now) > STUCK.as_secs_f64() {
                 return Err(format!("No pictures for {:.0} s (the PC was asleep, or too busy)", pacer.behind(now)));
             }
+            self.give_back(now, pacer.next());
             let mut came = Vec::new();
             self.collect(&mut clock, &mut came)?;
-            if !came.is_empty() {
+            if !came.is_empty() && !self.gate.one_each() {
                 self.screen.wait(PAIR);
                 self.collect(&mut clock, &mut came)?;
             }
@@ -275,7 +280,7 @@ impl Camera<'_> {
                     let late = pacer.late(slot, clock.seconds_since(self.job.t0, screen::counter())?);
                     self.fill(slot, fill, Some(&frame), late)?;
                 }
-                self.kept = Some(frame);
+                self.held.push_back(frame);
                 if !std::mem::replace(&mut started, true) {
                     eprintln!("{READY}{name}");
                 }
@@ -286,6 +291,12 @@ impl Camera<'_> {
                 let late = pacer.late(slot, clock.seconds_since(self.job.t0, screen::counter())?);
                 self.fill(slot, fill, None, late)?;
             }
+            while let Some(new) = self.converter.news() {
+                if !new {
+                    self.gate.nothing_new();
+                }
+            }
+            self.give_back(now, pacer.next());
             if !any {
                 self.device.check()?;
                 if !started && began.elapsed() > STUCK {
@@ -298,15 +309,30 @@ impl Camera<'_> {
     /// The frames that have come, each with the time (seconds in) it's from.
     fn collect(&mut self, clock: &mut Clock, came: &mut Vec<(f64, Frame)>) -> Res<()> {
         while let Some(frame) = self.screen.next()? {
-            // By Windows' clock, when the screen was next refreshed. It can get here sooner, and then that's closer to when
-            // the game made it.
-            came.push((clock.seconds_since(self.job.t0, frame.at.min(screen::counter()))?, frame));
+            let t = match self.gate.frame() {
+                Some(slot) => slot as f64 / self.job.fps as f64,
+                // By Windows' clock, when the screen was next refreshed. It can get here sooner, and then that's closer to
+                // when the game made it.
+                None => clock.seconds_since(self.job.t0, frame.at.min(screen::counter()))?,
+            };
+            if frame.last_of_its_size {
+                self.gate.start_over();
+            }
+            came.push((t, frame));
         }
         Ok(())
     }
 
+    /// Close the frames that aren't needed any more, so Windows has room for new ones.
+    fn give_back(&mut self, now: f64, next: u64) {
+        for _ in 0..self.gate.give_back(self.held.len(), now, next) {
+            self.held.pop_front();
+        }
+    }
+
     /// Send the encoder the picture for `slot`.
     fn fill(&mut self, slot: u64, fill: Fill, arrived: Option<&Frame>, late: bool) -> Res<()> {
+        self.gate.settled();
         self.idle.extend(self.free.try_iter());
         if self.idle.is_empty() && !late {
             // The encoder is behind. A moment is fine, but not for every picture: when it can't keep up, waiting would
@@ -314,7 +340,8 @@ impl Camera<'_> {
             self.idle.extend(self.free.recv_timeout(Duration::from_millis(30)));
         }
         let Some(picture) = self.idle.pop_front() else { return Ok(()) };
-        match (fill, arrived, self.kept.as_ref().map(Frame::shot)) {
+        match (fill, arrived, self.held.back().map(Frame::shot)) {
+            (Fill::New, Some(new), _) if self.gate.one_each() => self.converter.draw_and_ask(new.shot(), picture)?,
             (Fill::New, Some(new), left) => self.converter.draw(new.shot(), left, picture)?,
             // There's always one, from the first frame on.
             (_, _, latest) => self.converter.draw(latest.ok_or("There's no frame to show")?, None, picture)?,
