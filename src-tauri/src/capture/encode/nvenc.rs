@@ -27,7 +27,9 @@ const fn version_x(n: u32) -> u32 {
 
 const CODEC_H264: GUID = GUID::from_u128(0x6bc82762_4e63_4ca4_aa85_1e50f321f6bf);
 const PROFILE_HIGH: GUID = GUID::from_u128(0xe7cbc309_4f7a_4b89_af2a_d537c92be310);
-const PRESET_P4: GUID = GUID::from_u128(0x90a7b826_df06_4862_b9d2_cd6d73a08681);
+/// The third of seven, from fast to good. The fourth looks no better (VMAF 91.0 instead of 90.8, a game at 3440x1440 and
+/// 120 fps), but keeps the encoder just busy enough there for the whole card to clock up: 28 W more for recording, not 6.
+const PRESET: GUID = GUID::from_u128(0x36850110_3a07_441f_94d5_3670631f91f6);
 const TUNING_LOW_LATENCY: u32 = 2;
 const RC_VBR: u32 = 1;
 const FORMAT_NV12: u32 = 1;
@@ -323,7 +325,7 @@ impl Nvenc {
             // Start from NVIDIA's own settings for this preset, and change what a recording needs.
             let mut preset = new!(PresetConfig, version_x(4));
             preset.config.0.version = version_x(7);
-            let r = call!(me, at::GET_ENCODE_PRESET_CONFIG_EX, (GUID, GUID, u32, *mut PresetConfig), CODEC_H264, PRESET_P4, TUNING_LOW_LATENCY, &mut *preset);
+            let r = call!(me, at::GET_ENCODE_PRESET_CONFIG_EX, (GUID, GUID, u32, *mut PresetConfig), CODEC_H264, PRESET, TUNING_LOW_LATENCY, &mut *preset);
             me.check("reading the preset", r)?;
             let config = &mut preset.config.0;
             config.version = version_x(7);
@@ -349,7 +351,7 @@ impl Nvenc {
 
             let mut init = new!(Initialize, version_x(5));
             init.codec = CODEC_H264;
-            init.preset = PRESET_P4;
+            init.preset = PRESET;
             (init.width, init.height) = (video.width, video.height);
             (init.shown_width, init.shown_height) = (video.width, video.height);
             (init.fps_num, init.fps_den) = (video.fps, 1);
