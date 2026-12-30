@@ -15,7 +15,10 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForMultipleObjects, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    TIMER_ALL_ACCESS,
+};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
@@ -23,7 +26,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 /// while the next ones arrive.
 const POOL: i32 = 4;
 
-/// Signalled when a frame has arrived.
+/// Signalled when a frame has arrived, or the time is up.
 struct Signal(HANDLE);
 unsafe impl Send for Signal {}
 unsafe impl Sync for Signal {}
@@ -40,6 +43,8 @@ pub struct Screen {
     device: IDirect3DDevice,
     size: SizeInt32,
     arrived: Arc<Signal>,
+    /// To wait precisely: otherwise it can take 15 ms too long. Any Windows that can capture a monitor has these.
+    timer: Signal,
     closed: Arc<AtomicBool>,
 }
 
@@ -51,6 +56,12 @@ pub struct Frame {
     pub size: (u32, u32),
     /// When it was on screen, in 100 ns on the performance counter's clock.
     pub at: i64,
+}
+
+impl Frame {
+    pub fn shot(&self) -> super::convert::Shot<'_> {
+        (&self.texture, self.size)
+    }
 }
 
 impl Drop for Frame {
@@ -95,14 +106,19 @@ impl Screen {
                 let _ = session.SetMinUpdateInterval(TimeSpan { Duration: 10_000_000 / max_fps as i64 });
             }
             session.StartCapture()?;
-            Ok(Screen { item, pool, session, device, size, arrived, closed })
+            let timer = Signal(CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)?);
+            Ok(Screen { item, pool, session, device, size, arrived, timer, closed })
         })()
         .map_err(fail)
     }
 
-    /// Wait until a frame arrives, or `ms` have passed.
-    pub fn wait(&self, ms: u32) {
-        unsafe { WaitForSingleObject(self.arrived.0, ms) };
+    /// Wait until a frame arrives, or this many seconds have passed.
+    pub fn wait(&self, secs: f64) {
+        let due = -((secs * 1e7) as i64).max(1); // in 100 ns; negative: from now
+        unsafe {
+            let _ = SetWaitableTimer(self.timer.0, &due, 0, None, None, false);
+            WaitForMultipleObjects(&[self.arrived.0, self.timer.0], false, (secs * 1000.0) as u32 + 20);
+        }
     }
 
     /// The next frame that's waiting, if any. Err when the monitor has gone (switched off or unplugged).

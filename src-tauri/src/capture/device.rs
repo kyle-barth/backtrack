@@ -75,6 +75,17 @@ pub struct Device {
     pub vendor: Vendor,
 }
 
+/// Keeps other threads off the context until it's dropped.
+pub struct Alone(Option<ID3D11Multithread>);
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        if let Some(lock) = &self.0 {
+            unsafe { lock.Leave() };
+        }
+    }
+}
+
 // Direct3D 11 devices may be used from any thread, and their context too once it's protected (Device::new).
 unsafe impl Send for Device {}
 
@@ -98,6 +109,15 @@ impl Device {
             unsafe { let _ = d.SetGPUThreadPriority(7); }
         }
         Ok(Device { device, context: ctx, vendor: on.vendor })
+    }
+
+    /// For calls that belong together: the encoder's thread uses the context too, in its driver.
+    pub fn alone(&self) -> Alone {
+        let lock = self.context.cast::<ID3D11Multithread>().ok();
+        if let Some(lock) = &lock {
+            unsafe { lock.Enter() };
+        }
+        Alone(lock)
     }
 
     /// Err once the graphics driver has crashed or been updated: everything made with this device is gone then.

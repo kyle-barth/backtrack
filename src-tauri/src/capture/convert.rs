@@ -1,7 +1,8 @@
 //! Turns a screen frame into what the encoders take: NV12, BT.709, limited range, in the recording's size.
 //!
 //! Two small shaders do it on the graphics card. The same sums on every card, rather than each driver's own converter,
-//! so what's right on one is right on all; and the frame never leaves the card.
+//! so what's right on one is right on all; and the frame never leaves the card. Two more tell whether a frame shows
+//! anything that the picture before it didn't.
 
 use super::device::{system_function, Device, Vendor};
 use super::{context, Res};
@@ -10,12 +11,20 @@ use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIA
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+/// How many places in a picture to look at (across, down) for anything new.
+const LOOKS: (u32, u32) = (64, 36);
+/// Answers the graphics card may still be working on.
+const QUESTIONS: usize = 4;
+
 const SHADERS: &str = r"
 Texture2D screen : register(t0);
+Texture2D<float> before : register(t1);  // how bright each of the LOOKS places was in the picture before this one
 SamplerState smooth : register(s0);
 cbuffer C : register(b0) {
     float2 used;   // how much of the texture the screen fills
     float2 px;     // one pixel of the recording, in texture coordinates
+    float2 size;   // of the screen in the recording, in pixels
+    float2 looks;  // LOOKS
     float spread;  // 1 when the picture is resized
     float3 unused;
 };
@@ -36,9 +45,20 @@ float3 area(float2 uv, float2 half_size) {
     return 0.25 * (tap(uv + half_size) + tap(uv - half_size) + tap(uv + half_size * float2(1, -1)) + tap(uv + half_size * float2(-1, 1)));
 }
 
-float luma(V v) : SV_Target {
-    float3 c = spread > 0 ? area(v.uv, px * 0.25) : tap(v.uv);
+float brightness(float2 uv) {
+    float3 c = spread > 0 ? area(uv, px * 0.25) : tap(uv);
     return (16 + 219 * dot(c, float3(0.2126, 0.7152, 0.0722))) / 255;
+}
+
+float luma(V v) : SV_Target { return brightness(v.uv); }
+
+// Each of its pixels stands for one place in the picture: how bright that is.
+float look(float4 at : SV_Position) : SV_Target { return brightness((floor(at.xy / looks * size) + 0.5) * px); }
+
+// The same places, but only draws those that were different in the picture before.
+float differs(float4 at : SV_Position) : SV_Target {
+    if (abs(look(at) - before.Load(int3(at.xy, 0))) < 1.0 / 255) discard;
+    return 0;
 }
 
 // One colour sample covers 2x2 pixels and, in H.264, sits level with the left two.
@@ -49,17 +69,26 @@ float2 chroma(V v) : SV_Target {
 }
 ";
 
+/// A texture, and how much of it the screen fills.
+pub type Shot<'a> = (&'a ID3D11Texture2D, (u32, u32));
+
 pub struct Converter {
     on: Device,
     corner: ID3D11VertexShader,
     luma: ID3D11PixelShader,
     chroma: ID3D11PixelShader,
+    look: ID3D11PixelShader,
+    differs: ID3D11PixelShader,
     sampler: ID3D11SamplerState,
     numbers: ID3D11Buffer,
     size: (u32, u32),
-    /// The latest picture. The encoders get copies: theirs are off limits until they're done with them.
-    latest: Target,
     targets: Vec<Target>,
+    /// What the clip's last picture showed in the LOOKS places: to draw on, and to look at. A copy, because the encoder may
+    /// still be busy with the picture itself.
+    before: (ID3D11RenderTargetView, ID3D11ShaderResourceView),
+    /// Asked in turn: does this frame show anything new?
+    questions: Vec<ID3D11Predicate>,
+    turn: usize,
 }
 
 /// A picture for the encoder, and its two planes to draw on.
@@ -103,28 +132,48 @@ fn fit(from: (u32, u32), to: (u32, u32)) -> (u32, u32, u32, u32) {
 }
 
 impl Converter {
-    /// `count` pictures of `size` for the encoder. Black, until something is drawn.
+    /// `count` pictures of `size` for the encoder.
     pub fn new(on: &Device, size: (u32, u32), count: usize) -> Res<Converter> {
-        let (vs, ps_y, ps_c) = (compile("corner", "vs_5_0")?, compile("luma", "ps_5_0")?, compile("chroma", "ps_5_0")?);
+        let vs = compile("corner", "vs_5_0")?;
+        let (ps_y, ps_c) = (compile("luma", "ps_5_0")?, compile("chroma", "ps_5_0")?);
+        let (ps_l, ps_d) = (compile("look", "ps_5_0")?, compile("differs", "ps_5_0")?);
         let d = &on.device;
         let fail = context("Couldn't set up the colour conversion");
         unsafe {
             (|| {
-                let (mut corner, mut luma, mut chroma, mut sampler, mut numbers) = (None, None, None, None, None);
+                let (mut corner, mut luma, mut chroma, mut look, mut differs) = (None, None, None, None, None);
+                let (mut sampler, mut numbers) = (None, None);
                 d.CreateVertexShader(&vs, None, Some(&mut corner))?;
                 d.CreatePixelShader(&ps_y, None, Some(&mut luma))?;
                 d.CreatePixelShader(&ps_c, None, Some(&mut chroma))?;
+                d.CreatePixelShader(&ps_l, None, Some(&mut look))?;
+                d.CreatePixelShader(&ps_d, None, Some(&mut differs))?;
                 let clamp = D3D11_TEXTURE_ADDRESS_CLAMP;
                 let desc = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: clamp, AddressV: clamp, AddressW: clamp, MaxLOD: f32::MAX, ..Default::default() };
                 d.CreateSamplerState(&desc, Some(&mut sampler))?;
-                let desc = D3D11_BUFFER_DESC { ByteWidth: 32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+                let desc = D3D11_BUFFER_DESC { ByteWidth: 48, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 d.CreateBuffer(&desc, None, Some(&mut numbers))?;
                 let targets = (0..count).map(|_| Target::new(on, size)).collect::<windows::core::Result<_>>()?;
-                let latest = Target::new(on, size)?;
-                latest.blacken(&on.context);
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: LOOKS.0, Height: LOOKS.1, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_R8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, ..Default::default()
+                };
+                let (mut texture, mut on_it, mut of_it) = (None, None, None);
+                d.CreateTexture2D(&desc, None, Some(&mut texture))?;
+                d.CreateRenderTargetView(texture.as_ref().unwrap(), None, Some(&mut on_it))?;
+                d.CreateShaderResourceView(texture.as_ref().unwrap(), None, Some(&mut of_it))?;
+                let before = (on_it.unwrap(), of_it.unwrap());
+                // Darker than black is in a recording, so the first frame is something new.
+                on.context.ClearRenderTargetView(&before.0, &[0.0; 4]);
+                let question = |_| {
+                    let mut q = None;
+                    d.CreatePredicate(&D3D11_QUERY_DESC { Query: D3D11_QUERY_OCCLUSION_PREDICATE, MiscFlags: 0 }, Some(&mut q)).map(|_| q.unwrap())
+                };
+                let questions = (0..QUESTIONS).map(question).collect::<windows::core::Result<_>>()?;
                 Ok(Converter {
-                    on: on.clone(), corner: corner.unwrap(), luma: luma.unwrap(), chroma: chroma.unwrap(),
-                    sampler: sampler.unwrap(), numbers: numbers.unwrap(), size, latest, targets,
+                    on: on.clone(), corner: corner.unwrap(), luma: luma.unwrap(), chroma: chroma.unwrap(), look: look.unwrap(), differs: differs.unwrap(),
+                    sampler: sampler.unwrap(), numbers: numbers.unwrap(), size, targets, before, questions, turn: 0,
                 })
             })()
         }
@@ -135,48 +184,96 @@ impl Converter {
         self.targets.iter().map(|t| t.texture.clone()).collect()
     }
 
-    /// Draw a screen frame, of which `used` pixels are filled: it's the latest picture from now on.
-    pub fn draw(&self, frame: &ID3D11Texture2D, used: (u32, u32)) -> Res<()> {
-        let (c, t) = (&self.on.context, &self.latest);
+    /// Draw a frame on picture `to`. Or the one that came before it, `left`, if that shows anything the last picture didn't.
+    pub fn draw(&mut self, new: Shot, left: Option<Shot>, to: usize) -> Res<()> {
+        let _alone = self.on.alone();
+        let c = self.on.context.clone();
         unsafe {
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            frame.GetDesc(&mut desc);
-            let mut view = None;
-            self.on.device.CreateShaderResourceView(frame, None, Some(&mut view)).map_err(context("Couldn't read the screen frame"))?;
-            let (x, y, w, h) = fit(used, self.size);
-            let part = [used.0 as f32 / desc.Width as f32, used.1 as f32 / desc.Height as f32];
-            let resized = (w, h) != used;
-            let numbers: [f32; 8] = [part[0], part[1], part[0] / w as f32, part[1] / h as f32, resized as u32 as f32, 0.0, 0.0, 0.0];
-            c.UpdateSubresource(&self.numbers, 0, None, numbers.as_ptr().cast(), 0, 0);
-            if (w, h) != self.size {
-                t.blacken(c);
+            if let Some(left) = left {
+                self.set_up(left)?;
+                let anything = self.ask(to);
+                // The card skips what comes next if the answer is the one that's named here.
+                c.SetPredication(&anything, false);
+                self.paint(left.1, to);
+                c.SetPredication(None, false);
+                self.set_up(new)?;
+                c.SetPredication(&anything, true);
+                self.paint(new.1, to);
+                c.SetPredication(None, false);
+            } else {
+                self.set_up(new)?;
+                self.paint(new.1, to);
             }
-            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            c.VSSetShader(&self.corner, None);
-            c.VSSetConstantBuffers(0, Some(&[Some(self.numbers.clone())]));
-            c.PSSetConstantBuffers(0, Some(&[Some(self.numbers.clone())]));
-            c.PSSetShaderResources(0, Some(&[view]));
-            c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            for (shader, plane, part) in [(&self.luma, &t.luma, 1.0), (&self.chroma, &t.chroma, 0.5)] {
-                let area = D3D11_VIEWPORT { TopLeftX: x as f32 * part, TopLeftY: y as f32 * part, Width: w as f32 * part, Height: h as f32 * part, MinDepth: 0.0, MaxDepth: 1.0 };
-                c.OMSetRenderTargets(Some(&[Some(plane.clone())]), None);
-                c.RSSetViewports(Some(&[area]));
-                c.PSSetShader(shader, None);
-                c.Draw(3, 0);
-            }
-            c.OMSetRenderTargets(None, None);
-            c.PSSetShaderResources(0, Some(&[None]));
         }
+        self.send_off();
         Ok(())
     }
 
-    /// Put the latest picture in number `to` of those for the encoder.
-    pub fn copy(&self, to: usize) {
+    /// Now, not when the queue is full: the encoder is about to read the picture, in the driver, past Direct3D.
+    fn send_off(&self) {
         unsafe {
-            self.on.context.CopyResource(&self.targets[to].texture, &self.latest.texture);
-            // Sent off now, not when the queue is full: the encoder is about to read it, in the driver, past Direct3D.
+            self.on.context.OMSetRenderTargets(None, None);
+            self.on.context.PSSetShaderResources(0, Some(&[None]));
             self.on.context.Flush();
         }
+    }
+
+    /// Get ready to draw from this texture.
+    unsafe fn set_up(&self, (texture, used): Shot) -> Res<()> {
+        let c = &self.on.context;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        texture.GetDesc(&mut desc);
+        let mut view = None;
+        self.on.device.CreateShaderResourceView(texture, None, Some(&mut view)).map_err(context("Couldn't read the screen frame"))?;
+        let (_, _, w, h) = fit(used, self.size);
+        let part = [used.0 as f32 / desc.Width as f32, used.1 as f32 / desc.Height as f32];
+        let resized = (w, h) != used;
+        let numbers: [f32; 12] = [
+            part[0], part[1], part[0] / w as f32, part[1] / h as f32, w as f32, h as f32, LOOKS.0 as f32, LOOKS.1 as f32,
+            resized as u32 as f32, 0.0, 0.0, 0.0,
+        ];
+        c.UpdateSubresource(&self.numbers, 0, None, numbers.as_ptr().cast(), 0, 0);
+        c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c.VSSetShader(&self.corner, None);
+        c.VSSetConstantBuffers(0, Some(&[Some(self.numbers.clone())]));
+        c.PSSetConstantBuffers(0, Some(&[Some(self.numbers.clone())]));
+        c.PSSetShaderResources(0, Some(&[view]));
+        c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+        Ok(())
+    }
+
+    /// Ask the card whether what's set up shows anything the last picture didn't. It counts the pixels it gets to draw, in a
+    /// corner of picture `to`, which is painted over next.
+    unsafe fn ask(&mut self, to: usize) -> ID3D11Predicate {
+        let (c, q) = (&self.on.context, self.questions[self.turn % QUESTIONS].clone());
+        self.turn += 1;
+        c.PSSetShaderResources(1, Some(&[Some(self.before.1.clone())]));
+        c.Begin(&q);
+        self.pass(&self.differs, &self.targets[to].luma, (0, 0, LOOKS.0, LOOKS.1), 1.0);
+        c.End(&q);
+        c.PSSetShaderResources(1, Some(&[None]));
+        q
+    }
+
+    /// Paint what's set up, `used` pixels of it, on picture `to`: that's the clip's last picture from now on.
+    unsafe fn paint(&self, used: (u32, u32), to: usize) {
+        let (t, place) = (&self.targets[to], fit(used, self.size));
+        if (place.2, place.3) != self.size {
+            t.blacken(&self.on.context);
+        }
+        self.pass(&self.luma, &t.luma, place, 1.0);
+        self.pass(&self.chroma, &t.chroma, place, 0.5);
+        self.pass(&self.look, &self.before.0, (0, 0, LOOKS.0, LOOKS.1), 1.0);
+    }
+
+    /// Have a shader fill part of a plane: `place` (x, y, w, h), which `scale` makes smaller.
+    unsafe fn pass(&self, shader: &ID3D11PixelShader, plane: &ID3D11RenderTargetView, place: (u32, u32, u32, u32), scale: f32) {
+        let c = &self.on.context;
+        let [x, y, w, h] = [place.0, place.1, place.2, place.3].map(|v| v as f32 * scale);
+        c.OMSetRenderTargets(Some(&[Some(plane.clone())]), None);
+        c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: x, TopLeftY: y, Width: w, Height: h, MinDepth: 0.0, MaxDepth: 1.0 }]));
+        c.PSSetShader(shader, None);
+        c.Draw(3, 0);
     }
 }
 
