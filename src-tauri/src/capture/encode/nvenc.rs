@@ -34,8 +34,9 @@ const FORMAT_NV12: u32 = 1;
 const NEED_MORE_INPUT: i32 = 17;
 const ENCODER_BUSY: i32 = 18;
 
-/// How many pictures are encoded at a time.
-const BUFFERS: usize = 12;
+/// How many pictures are encoded at a time, and one to spare. The driver keeps some 8 MB of memory for each (at
+/// 3440x1440), so no more than are used.
+const BUFFERS: usize = crate::capture::AT_ONCE + 1;
 
 #[repr(C)]
 struct Functions {
