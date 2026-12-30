@@ -355,7 +355,7 @@ fn setup() -> Setup {
 #[ignore]
 fn frame_rate_recording_keeps_every_frame() {
     let Setup { tools, monitor, sizes, variants, dir } = setup();
-    let paces = [Pace::Vsync(1), Pace::Vsync(2), Pace::Vsync(3), Pace::Vsync(4), Pace::Fps(144.0), Pace::Fps(100.0), Pace::Fps(75.0)];
+    let paces = [Pace::Vsync(1), Pace::Vsync(2), Pace::Vsync(3), Pace::Vsync(4), Pace::Fps(144.0), Pace::Fps(100.0), Pace::Fps(75.0), Pace::Fps(65.0), Pace::Fps(58.0)];
     let failures: Vec<String> = paces.into_iter().filter_map(|pace| check(&tools, &variants, monitor, sizes, pace, SECS, &dir)).collect();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "recordings repeat frames the window drew:\n{}", failures.join("\n"));

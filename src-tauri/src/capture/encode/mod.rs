@@ -103,9 +103,9 @@ mod tests {
 
     /// Encode a counter over three colours, off screen, and see that every frame comes back, in order, in the same
     /// colours, with a keyframe a second.
-    fn try_encoder(on: &Device, mut encoder: Box<dyn Encoder>, converter: &Converter, from: (u32, u32), video: Video) -> Res<String> {
+    fn try_encoder(on: &Device, mut encoder: Box<dyn Encoder>, converter: &mut Converter, from: (u32, u32), video: Video) -> Res<String> {
         let tools = crate::ffmpeg::locate().ok_or("no ffmpeg")?;
-        let screen = Drawing::new(on, from);
+        let (screen, before) = (Drawing::new(on, from), Drawing::new(on, from));
         let mut out = Vec::new();
         let mut mixer = Mixer::new(&mut out, 0);
         let (mut keys, mut count) = (Vec::new(), 0);
@@ -121,9 +121,11 @@ mod tests {
         };
         let mut waiting = 0;
         for slot in 0..FRAMES + 3 {
-            screen.draw(slot as u32);
-            converter.draw(&screen.texture, from)?;
-            converter.copy(slot % 8);
+            // Every other time the frame that came before is one the clip hasn't had, and has to go first.
+            let (left, new) = if slot % 2 == 0 { (slot.saturating_sub(1), slot) } else { (slot, slot + 1) };
+            before.draw(left as u32);
+            screen.draw(new as u32);
+            converter.draw((&screen.texture, from), Some((&before.texture, from)), slot % 8)?;
             encoder.submit(slot % 8, slot as u64)?;
             waiting += 1;
             while waiting > 3 {
@@ -225,7 +227,7 @@ mod tests {
                 let video = Video { width: to.0, height: to.1, fps, bitrate: 25_000_000 };
                 for own in [true, false] {
                     let Ok(on) = Device::new(adapter) else { continue };
-                    let converter = Converter::new(&on, to, 8).unwrap();
+                    let mut converter = Converter::new(&on, to, 8).unwrap();
                     let textures = converter.textures();
                     let opened: Res<Box<dyn Encoder>> = match (adapter.vendor, own) {
                         (Vendor::Amd, true) => amf::Amf::open(&on, video, &textures).map(|e| Box::new(e) as _),
@@ -233,7 +235,7 @@ mod tests {
                         (_, true) => continue,
                         (_, false) => mf::Mf::open(adapter, &on, video, &textures).map(|e| Box::new(e) as _),
                     };
-                    let result = opened.and_then(|e| try_encoder(&on, e, &converter, from, video));
+                    let result = opened.and_then(|e| try_encoder(&on, e, &mut converter, from, video));
                     let what = format!("{}x{} at {fps}, {}", to.0, to.1, if own { "the maker's own" } else { "Media Foundation" });
                     match result {
                         Ok(how) => println!("  ok    {what}: {how}"),
