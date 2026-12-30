@@ -32,7 +32,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError}
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Graphics::Gdi::HMONITOR;
-use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, SetThreadPriority, TerminateProcess, THREAD_PRIORITY_HIGHEST};
 
 /// The argument that makes backtrack.exe the recorder, instead of the app.
 pub const FLAG: &str = "--record-screen";
@@ -138,6 +138,12 @@ fn give_up(why: &str) -> ! {
         let _ = TerminateProcess(GetCurrentProcess(), 1);
     }
     std::process::abort()
+}
+
+/// Let this thread go before a game's when they all want the processor. It only ever needs it for a moment, but then a
+/// frame or a bit of sound is waiting: with every core busy, clips froze for up to a tenth of a second.
+fn go_first() {
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
 /// How many pictures there are to draw on. Some are with the encoder, some are waiting for it.
@@ -247,6 +253,7 @@ struct Camera<'a> {
 impl Camera<'_> {
     /// Ends only when something goes wrong. `name`: what it's recording with.
     fn film(&mut self, name: &str) -> Res<()> {
+        go_first();
         let mut pacer = Pacer::new(self.job.fps);
         let mut started = false;
         let began = Instant::now();
@@ -378,6 +385,7 @@ impl Clock {
 
 /// The encoder's thread: pictures in, the finished video out.
 fn encode_pictures(encoder: &mut dyn Encoder, todo: &Receiver<(usize, u64)>, done: &Sender<usize>, out: &Mutex<Mixer<impl Write>>, video: Video) -> Res<()> {
+    go_first();
     let mut busy: VecDeque<(usize, u64)> = VecDeque::new();
     let mut since = Instant::now();
     loop {
@@ -422,6 +430,7 @@ fn encode_pictures(encoder: &mut dyn Encoder, todo: &Receiver<(usize, u64)>, don
 
 /// A track's thread: samples from its pipe in, AAC out.
 fn record_sound(pipe: &str, mut encoder: aac::Aac, track: usize, out: &Mutex<Mixer<impl Write>>) -> Res<()> {
+    go_first();
     let mut pipe = std::fs::File::open(pipe).map_err(|e| format!("Couldn't open an audio pipe: {e}"))?;
     let mut bytes = vec![0u8; aac::FRAME * 8];
     let mut have = 0;
