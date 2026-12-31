@@ -15,6 +15,12 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.7.1', date: '2026-12-31', title: 'Our own recorder works on NVIDIA', items: [
+    { kind: 'fixed', text: 'Backtrack’s own screen recorder works on NVIDIA cards', more: 'Clips could show some frames at the wrong moment. It’s now been tested on an RTX 3080 and an RTX 2070 SUPER. It’s still experimental, and if you haven’t turned it on, your recordings are made exactly as before.', go: '#settings-experimental', highlight: true },
+    { kind: 'fixed', text: 'Its clips are smoother', more: 'They could repeat frames when a game ran at 45 to 117 fps, or freeze for a moment when a game used the whole processor.' },
+    { kind: 'improved', text: 'It leaves more of your graphics card to the game', more: 'On an RTX 3080, a demanding game at 300 fps lost about 5% of its frame rate while recording, instead of 11%.' },
+    { kind: 'fixed', text: 'Tooltips no longer cover the switch you’re pointing at', more: 'On the replay buffer and microphone switches, the text ran over the switch.' },
+  ] },
   { version: '0.7.0', date: '2026-12-29', title: 'A lighter screen recorder to try', items: [
     { kind: 'new', text: 'Try Backtrack’s own screen recorder', more: 'It records your screen instead of FFmpeg and is lighter on your PC while you play. It’s experimental, so it’s off until you turn it on. If it doesn’t work on your PC, FFmpeg takes over.', go: '#settings-experimental', highlight: true },
     { kind: 'new', text: 'It uses less than half the memory and about a quarter of the processor time', more: 'Recording 1080p at 60 fps on our AMD test PC took 130 MB of memory instead of 295 MB, and 3% of one processor core instead of 15%. It also leaves more of the graphics card to your game. It hasn’t been tested on NVIDIA or Intel cards yet.', highlight: true },
