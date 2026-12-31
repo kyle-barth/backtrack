@@ -120,12 +120,21 @@ mod tests {
             mixer.video(p.slot * 90_000 / video.fps as u64, key, p.data).unwrap();
         };
         let mut waiting = 0;
+        let (mut told, mut should, mut last) = (Vec::new(), Vec::new(), None);
         for slot in 0..FRAMES + 3 {
             // Every other time the frame that came before is one the clip hasn't had, and has to go first.
             let (left, new) = if slot % 2 == 0 { (slot.saturating_sub(1), slot) } else { (slot, slot + 1) };
             before.draw(left as u32);
             screen.draw(new as u32);
             converter.draw((&screen.texture, from), Some((&before.texture, from)), slot % 8)?;
+            // The gate has to be told of each frame once, though they come twice.
+            for new in [last.replace(new) != Some(new), false] {
+                if !converter.count((&screen.texture, from))? {
+                    return Err("the card doesn't say which frames are new".into());
+                }
+                should.push(new);
+            }
+            told.extend(std::iter::from_fn(|| converter.counted()));
             encoder.submit(slot % 8, slot as u64)?;
             waiting += 1;
             while waiting > 3 {
@@ -140,6 +149,13 @@ mod tests {
             }
         }
         let took = began.elapsed().as_secs_f64();
+        while told.len() < should.len() && began.elapsed().as_secs() < 20 {
+            told.extend(converter.counted());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if told != should {
+            return Err(format!("new frames: {should:?}, but it said {told:?}"));
+        }
         drop(encoder);
         let file = std::env::temp_dir().join(format!("backtrack-encoder-{}.ts", std::process::id()));
         std::fs::write(&file, &out).unwrap();
@@ -219,14 +235,21 @@ mod tests {
     fn every_encoder_here_keeps_frames_and_colours() {
         let screen = crate::winutil::monitor_layout().into_iter().next().expect("a monitor").device;
         let (adapters, _) = crate::capture::device::adapters(&screen).unwrap();
-        let mut failed = Vec::new();
+        let (mut failed, mut tried) = (Vec::new(), 0);
         let only = std::env::var("BACKTRACK_TEST_GPU").ok().and_then(|v| v.parse::<usize>().ok());
         for adapter in adapters.iter().enumerate().filter(|a| only.is_none_or(|o| o == a.0)).map(|a| a.1) {
             println!("{} ({:?})", adapter.name, adapter.vendor);
             for (from, to, fps) in [((2560, 1440), (2560, 1440), 60), ((2560, 1440), (1920, 1080), 60), ((1920, 1080), (1280, 720), 30)] {
                 let video = Video { width: to.0, height: to.1, fps, bitrate: 25_000_000 };
                 for own in [true, false] {
-                    let Ok(on) = Device::new(adapter) else { continue };
+                    let what = format!("{}x{} at {fps}, {}", to.0, to.1, if own { "the maker's own" } else { "Media Foundation" });
+                    let on = match Device::new(adapter) {
+                        Ok(on) => on,
+                        Err(e) => {
+                            println!("  skip  {what}: {e}");
+                            continue;
+                        }
+                    };
                     let mut converter = Converter::new(&on, to, 8).unwrap();
                     let textures = converter.textures();
                     let opened: Res<Box<dyn Encoder>> = match (adapter.vendor, own) {
@@ -236,7 +259,7 @@ mod tests {
                         (_, false) => mf::Mf::open(adapter, &on, video, &textures).map(|e| Box::new(e) as _),
                     };
                     let result = opened.and_then(|e| try_encoder(&on, e, &mut converter, from, video));
-                    let what = format!("{}x{} at {fps}, {}", to.0, to.1, if own { "the maker's own" } else { "Media Foundation" });
+                    tried += 1;
                     match result {
                         Ok(how) => println!("  ok    {what}: {how}"),
                         Err(e) => {
@@ -250,5 +273,6 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+        assert!(tried > 0, "no graphics card could be tried");
     }
 }

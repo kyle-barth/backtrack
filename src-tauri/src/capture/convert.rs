@@ -16,6 +16,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 const LOOKS: (u32, u32) = (64, 36);
 /// Answers the graphics card may still be working on.
 const QUESTIONS: usize = 8;
+/// The same for `count`: a fast game gets several frames ahead of a card that's fully busy.
+const COUNTS: usize = 32;
 
 const SHADERS: &str = r"
 Texture2D screen : register(t0);
@@ -92,6 +94,12 @@ pub struct Converter {
     turn: usize,
     /// Those whose answer is wanted here as well (see `news`), the oldest first.
     open: VecDeque<usize>,
+    /// What the frame that came last showed in the LOOKS places (see `count`), and something to draw on that nobody looks at.
+    last: (ID3D11RenderTargetView, ID3D11ShaderResourceView),
+    nowhere: ID3D11RenderTargetView,
+    counts: Vec<ID3D11Predicate>,
+    count_turn: usize,
+    counting: VecDeque<usize>,
 }
 
 /// A picture for the encoder, and its two planes to draw on.
@@ -162,21 +170,27 @@ impl Converter {
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT,
                     BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, ..Default::default()
                 };
-                let (mut texture, mut on_it, mut of_it) = (None, None, None);
-                d.CreateTexture2D(&desc, None, Some(&mut texture))?;
-                d.CreateRenderTargetView(texture.as_ref().unwrap(), None, Some(&mut on_it))?;
-                d.CreateShaderResourceView(texture.as_ref().unwrap(), None, Some(&mut of_it))?;
-                let before = (on_it.unwrap(), of_it.unwrap());
-                // Darker than black is in a recording, so the first frame is something new.
-                on.context.ClearRenderTargetView(&before.0, &[0.0; 4]);
+                let looks = || -> windows::core::Result<_> {
+                    let (mut texture, mut on_it, mut of_it) = (None, None, None);
+                    d.CreateTexture2D(&desc, None, Some(&mut texture))?;
+                    d.CreateRenderTargetView(texture.as_ref().unwrap(), None, Some(&mut on_it))?;
+                    d.CreateShaderResourceView(texture.as_ref().unwrap(), None, Some(&mut of_it))?;
+                    let on_it: ID3D11RenderTargetView = on_it.unwrap();
+                    // Darker than black is in a recording, so the first frame is something new.
+                    on.context.ClearRenderTargetView(&on_it, &[0.0; 4]);
+                    Ok((on_it, of_it.unwrap()))
+                };
+                let (before, last, nowhere) = (looks()?, looks()?, looks()?.0);
                 let question = |_| {
                     let mut q = None;
                     d.CreatePredicate(&D3D11_QUERY_DESC { Query: D3D11_QUERY_OCCLUSION_PREDICATE, MiscFlags: 0 }, Some(&mut q)).map(|_| q.unwrap())
                 };
                 let questions = (0..QUESTIONS).map(question).collect::<windows::core::Result<_>>()?;
+                let counts = (0..COUNTS).map(question).collect::<windows::core::Result<_>>()?;
                 Ok(Converter {
                     on: on.clone(), corner: corner.unwrap(), luma: luma.unwrap(), chroma: chroma.unwrap(), look: look.unwrap(), differs: differs.unwrap(),
                     sampler: sampler.unwrap(), numbers: numbers.unwrap(), size, targets, before, questions, turn: 0, open: VecDeque::new(),
+                    last, nowhere, counts, count_turn: 0, counting: VecDeque::new(),
                 })
             })()
         }
@@ -229,14 +243,42 @@ impl Converter {
 
     /// The next answer to `draw_and_ask`, if the card has it by now.
     pub fn news(&mut self) -> Option<bool> {
-        let q = &self.questions[*self.open.front()?];
+        let any = self.answer(&self.questions[*self.open.front()?])?;
+        self.open.pop_front();
+        Some(any)
+    }
+
+    /// Have the card look whether this frame shows anything that the last one given here didn't. `counted` says later. False
+    /// when it's too far behind with its answers, and doesn't look.
+    pub fn count(&mut self, frame: Shot) -> Res<bool> {
+        if self.counting.len() == COUNTS {
+            return Ok(false);
+        }
+        let turn = self.count_turn % COUNTS;
+        let _alone = self.on.alone();
+        unsafe {
+            self.set_up(frame)?;
+            self.compare(&self.counts[turn], &self.last.1, &self.nowhere);
+            self.pass(&self.look, &self.last.0, (0, 0, LOOKS.0, LOOKS.1), 1.0);
+        }
+        self.send_off();
+        self.counting.push_back(turn);
+        self.count_turn += 1;
+        Ok(true)
+    }
+
+    /// The next answer to `count`, if the card has it by now.
+    pub fn counted(&mut self) -> Option<bool> {
+        let any = self.answer(&self.counts[*self.counting.front()?])?;
+        self.counting.pop_front();
+        Some(any)
+    }
+
+    fn answer(&self, question: &ID3D11Predicate) -> Option<bool> {
         // Stays as it is while there's no answer: that isn't an error.
         let mut any = -1i32;
-        let _ = unsafe { self.on.context.GetData(q, Some((&mut any as *mut i32).cast()), 4, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32) };
-        (any >= 0).then(|| {
-            self.open.pop_front();
-            any > 0
-        })
+        let _ = unsafe { self.on.context.GetData(question, Some((&mut any as *mut i32).cast()), 4, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32) };
+        (any >= 0).then_some(any > 0)
     }
 
     /// Now, not when the queue is full: the encoder is about to read the picture, in the driver, past Direct3D.
@@ -275,14 +317,20 @@ impl Converter {
     /// Ask the card whether what's set up shows anything the last picture didn't. It counts the pixels it gets to draw, in a
     /// corner of picture `to`, which is painted over next.
     unsafe fn ask(&mut self, to: usize) -> ID3D11Predicate {
-        let (c, q) = (&self.on.context, self.questions[self.turn % QUESTIONS].clone());
+        let q = self.questions[self.turn % QUESTIONS].clone();
         self.turn += 1;
-        c.PSSetShaderResources(1, Some(&[Some(self.before.1.clone())]));
-        c.Begin(&q);
-        self.pass(&self.differs, &self.targets[to].luma, (0, 0, LOOKS.0, LOOKS.1), 1.0);
-        c.End(&q);
-        c.PSSetShaderResources(1, Some(&[None]));
+        self.compare(&q, &self.before.1, &self.targets[to].luma);
         q
+    }
+
+    /// The answer to `question` will be whether what's set up differs from `before` in any of the LOOKS places. Draws on `plane`.
+    unsafe fn compare(&self, question: &ID3D11Predicate, before: &ID3D11ShaderResourceView, plane: &ID3D11RenderTargetView) {
+        let c = &self.on.context;
+        c.PSSetShaderResources(1, Some(&[Some(before.clone())]));
+        c.Begin(question);
+        self.pass(&self.differs, plane, (0, 0, LOOKS.0, LOOKS.1), 1.0);
+        c.End(question);
+        c.PSSetShaderResources(1, Some(&[None]));
     }
 
     /// Paint what's set up, `used` pixels of it, on picture `to`: that's the clip's last picture from now on.

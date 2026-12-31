@@ -109,7 +109,7 @@ pub struct Gate {
     dull: (u64, u32),
     /// The slot since which it's been waiting for Windows to run out of room, which is how that begins.
     filling: Option<u64>,
-    /// Every frame: how many have come, in how many slots.
+    /// Every frame: how many have come that showed something new, in how many slots.
     frames: u32,
     slots: u32,
     /// One for each slot didn't work: not again before this slot, and how many slots to wait the next time.
@@ -133,8 +133,13 @@ impl Gate {
 
     /// A frame arrived. The slot it was asked for, if it's one for each.
     pub fn frame(&mut self) -> Option<u64> {
-        self.frames += 1;
         self.one.as_mut().and_then(|(waiting, _)| waiting.pop_front())
+    }
+
+    /// A frame showed something that the one before it didn't. Only those count: a frame that comes twice is one, and a game
+    /// at the clip's own rate would look as if it had twice what it needs.
+    pub fn new_frame(&mut self) {
+        self.frames += 1;
     }
 
     /// A slot was settled.
@@ -343,6 +348,7 @@ mod tests {
         let (mut held, mut due, mut handed) = (Vec::new(), 0.0, 0u32);
         let (mut coming, mut waits): (VecDeque<(f64, u32)>, _) = (VecDeque::new(), None);
         let (mut shown, mut seen) = (u32::MAX, vec![(0, 0, 0); secs as usize]);
+        let mut last = None;
         for tick in 0..secs as u64 * 10_000 {
             let t = tick as f64 / 10_000.0;
             let mut slots = Vec::new();
@@ -363,6 +369,9 @@ mod tests {
             while coming.front().is_some_and(|c| c.0 + delay <= t) {
                 let (at, what) = coming.pop_front().unwrap();
                 let at = gate.frame().map_or(at, |slot| slot as f64 / fps as f64);
+                if last.replace(what) != Some(what) {
+                    gate.new_frame();
+                }
                 pacer.arrived(at, |_, fill| slots.push(fill));
                 for fill in slots.drain(..) {
                     gate.settled();
@@ -406,17 +415,16 @@ mod tests {
         }
     }
 
-    /// With frames that come twice, a game can look as if it had plenty when it hasn't. That's found out, each time it's
-    /// tried, and no more than a few slots go without anything new for it.
+    /// One whose frames come twice doesn't have more of them for that: at the clip's own rate it has none to spare.
     #[test]
     fn a_game_without_frames_to_spare_has_them_all_copied() {
-        for (fps, game, times) in [(60, 60.0, 1), (60, 75.0, 1), (120, 144.0, 1), (60, 40.0, 1), (120, 99.0, 2), (60, 58.0, 2), (60, 45.0, 2)] {
+        for (fps, game, times) in [(60, 60.0, 1), (60, 75.0, 1), (120, 144.0, 1), (60, 40.0, 1), (120, 99.0, 2), (60, 58.0, 2), (60, 45.0, 2), (60, 60.0, 2), (120, 120.0, 2), (60, 62.0, 2), (60, 75.0, 2)] {
             for delay in [0.001, 0.004, 0.009] {
                 let seen = play(fps, 60, times, delay, |_| game);
                 let (copied, dull) = seen.iter().fold((0, 0), |a, s| (a.0 + s.0, a.1 + s.1));
                 let needless = dull as f64 - (fps as f64 - game).max(0.0) * 60.0;
-                assert!(copied as f64 > game * times as f64 * 60.0 * 0.94, "{game} fps, clip {fps}: {copied} copied, {seen:?}");
-                assert!(needless < fps as f64 * 60.0 * 0.01, "{game} fps, clip {fps}: {needless} for nothing, {seen:?}");
+                assert!(copied as f64 > game * times as f64 * 60.0 * 0.99, "{game} fps, clip {fps}: {copied} copied, {seen:?}");
+                assert!(needless < fps as f64 * 60.0 * 0.001, "{game} fps, clip {fps}: {needless} for nothing, {seen:?}");
             }
         }
     }
@@ -475,7 +483,7 @@ mod tests {
     fn a_new_size_starts_it_over() {
         let mut gate = Gate::new(60);
         for slot in 0..200 {
-            (0..4).for_each(|_| _ = gate.frame());
+            (0..4).for_each(|_| _ = (gate.frame(), gate.new_frame()));
             gate.settled();
             gate.give_back(POOL, slot as f64 / 60.0, slot);
         }
@@ -489,7 +497,7 @@ mod tests {
     fn nothing_new_too_often_means_every_frame_for_longer_and_longer() {
         let (mut gate, mut tries) = (Gate::new(60), Vec::new());
         for slot in 0..60 * 600u64 {
-            (0..4).for_each(|_| _ = gate.frame());
+            (0..4).for_each(|_| _ = (gate.frame(), gate.new_frame()));
             gate.settled();
             gate.give_back(POOL, slot as f64 / 60.0, slot);
             if gate.one_each() {
