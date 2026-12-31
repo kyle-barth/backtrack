@@ -23,6 +23,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Colours a game might fill the screen with (sRGB, 0–255): warm orange, cool blue, a skin tone.
@@ -30,6 +31,8 @@ const SWATCHES: [[u8; 3]; 3] = [[230, 120, 30], [40, 110, 220], [200, 150, 120]]
 /// Largest difference allowed per channel, and for the warmth (red minus blue), after H.264 4:2:0.
 const TOLERANCE: i32 = 12;
 
+/// The monitors, in real pixels like the app itself: otherwise Windows gives the size it scales things to (half of it at
+/// 200%), and that isn't what gets recorded.
 pub(super) fn monitors() -> Vec<(isize, RECT)> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, r: *mut RECT, list: LPARAM) -> BOOL {
         unsafe { (*(list.0 as *mut Vec<(isize, RECT)>)).push((m.0 as isize, *r)) };
@@ -37,6 +40,8 @@ pub(super) fn monitors() -> Vec<(isize, RECT)> {
     }
     let mut list: Vec<(isize, RECT)> = Vec::new();
     unsafe {
+        // For the whole process: the test's windows are made on threads of their own. Fails when it's been set already.
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut list as *mut _ as isize));
     }
     list

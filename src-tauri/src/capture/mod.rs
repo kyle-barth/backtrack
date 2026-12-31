@@ -287,6 +287,10 @@ impl Camera<'_> {
                     let late = pacer.late(slot, clock.seconds_since(self.job.t0, screen::counter())?);
                     self.fill(slot, fill, Some(&frame), late)?;
                 }
+                // The gate goes by how many new ones there are. When the card is too busy to say, it counts as one.
+                if !self.gate.one_each() && !self.converter.count(frame.shot())? {
+                    self.gate.new_frame();
+                }
                 self.held.push_back(frame);
                 if !std::mem::replace(&mut started, true) {
                     eprintln!("{READY}{name}");
@@ -297,6 +301,11 @@ impl Camera<'_> {
             for (slot, fill) in slots {
                 let late = pacer.late(slot, clock.seconds_since(self.job.t0, screen::counter())?);
                 self.fill(slot, fill, None, late)?;
+            }
+            while let Some(new) = self.converter.counted() {
+                if new {
+                    self.gate.new_frame();
+                }
             }
             while let Some(new) = self.converter.news() {
                 if !new {

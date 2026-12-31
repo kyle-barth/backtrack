@@ -47,7 +47,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 
 `src-tauri/src/capture/` does what `recorder.rs` otherwise has FFmpeg do, and writes the same kind of stream, so the ring buffer, saving and restarting are the same for both. It's a process of its own, like FFmpeg: `backtrack.exe --record-screen …`. A graphics driver that crashes takes the recording with it, not the app.
 
-- **Picking frames** (`screen.rs`, `pace.rs`): Windows Graphics Capture hands over frames as the screen changes, and each 1/60 s of the clip gets the one nearest to it. A still screen repeats the last one. Most games' frames come twice: when the screen first shows them, and again when the game has made the next one. So the graphics card compares a frame that's left over with the clip's last picture, and it goes first if it shows anything new. Windows copies every frame it hands over, and a game that needs the whole graphics card pays for that. So while a game has frames to spare, Windows gets room for just one at the start of each slot (`Gate`).
+- **Picking frames** (`screen.rs`, `pace.rs`): Windows Graphics Capture hands over frames as the screen changes, and each 1/60 s of the clip gets the one nearest to it. A still screen repeats the last one. Most games' frames come twice: when the screen first shows them, and again when the game has made the next one. So the graphics card compares a frame that's left over with the clip's last picture, and it goes first if it shows anything new. Windows copies every frame it hands over, and a game that needs the whole graphics card pays for that. So while a game has frames to spare (new ones: the graphics card compares each with the one before), Windows gets room for just one at the start of each slot (`Gate`).
 - **Colours and size** (`convert.rs`): shaders resize the frame and turn it into NV12, BT.709. The frames never leave the graphics card.
 - **Encoding** (`encode/`): each graphics card is tried in turn, the one the monitor is plugged into first.
 
@@ -70,7 +70,7 @@ What the recorder's process uses, next to FFmpeg's, on an RX 7900 XTX with a sma
 | Graphics card, 3D | 0.5% | 3.7% | 0.6% | 5.3% |
 | Graphics card, video encoder | 36% | 36% | 60% | 60% |
 
-So far it has been tested on AMD (an RX 7900 XTX, and a Ryzen's built-in graphics) and on NVIDIA (an RTX 3080), not yet on an Intel card.
+So far it has been tested on AMD (an RX 7900 XTX, and a Ryzen's built-in graphics) and on NVIDIA (an RTX 3080 and an RTX 2070 SUPER), not yet on an Intel card.
 
 ## Requirements
 
@@ -138,7 +138,7 @@ After a graphics driver crash the recorder gets itself going again: `gpu.rs` not
 
 `trim_bin/tests.rs` trims, restores and expires generated clips in a temp folder with the real ffmpeg, and starts again after a power cut at each step. Whatever happens, the full version has to survive until its 24 hours are up or it's deleted by hand.
 
-`every_encoder` sends numbered, coloured pictures through every encoder of every graphics card, and checks that they come out in order, once each and in the right colours. Every other picture goes in as the frame that came before, which tests that comparison too. It's the quickest way to find out whether our own recorder works on a card. `BACKTRACK_TEST_GPU=<n>` picks one card. `own_recorder` records the screen (nothing is shown, and the clip is deleted) through the whole replay buffer. The colour and frame-rate tests cover both recorders.
+`every_encoder` sends numbered, coloured pictures through every encoder of every graphics card, and checks that they come out in order, once each and in the right colours. Every other picture goes in as the frame that came before, which tests that comparison too, and each is counted twice, as Windows hands them over. It fails if no card could be tried. It's the quickest way to find out whether our own recorder works on a card. `BACKTRACK_TEST_GPU=<n>` picks one card. `own_recorder` records the screen (nothing is shown, and the clip is deleted) through the whole replay buffer. The colour and frame-rate tests cover both recorders.
 
 To run a debug build on its own data instead of your library, set `BACKTRACK_HOME` to an empty folder: settings, the store, the caches and the log all go there. Release builds ignore it.
 
