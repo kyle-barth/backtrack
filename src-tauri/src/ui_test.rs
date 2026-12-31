@@ -210,6 +210,42 @@ fn toast_page_keeps_what_the_reused_window_calls() {
     assert!(rec_app.contains("window.__TOAST = {data};") && rec_app.contains("show({data})"), "rec_app::toast no longer uses them");
 }
 
+/// An element has only one ::after, and a tooltip is drawn with it (`[data-tip]:hover::after`), so anything with a
+/// tooltip draws its own parts with ::before. The switches drew their knob with ::after: pointing at one turned the
+/// knob into a white box behind the tooltip's first word, and the rest of the text ran over the switch.
+#[test]
+fn nothing_with_a_tooltip_draws_its_own_after() {
+    // The classes that draw an ::after: "switch" for ".switch::after", "lane-a" for ".lane-a.loading::after".
+    let mut drawn = Vec::new();
+    for (sel, prop, _) in declarations(INDEX) {
+        for s in selectors(&sel) {
+            if prop == "content" && s.ends_with("::after") && !s.contains("[data-tip]") {
+                let element = s.trim_end_matches("::after").rsplit([' ', '>', '+', '~']).next().unwrap();
+                let class = element.split(['.', '[', ':']).nth(1).unwrap_or_else(|| panic!("{s}: no class to look for"));
+                drawn.push(class.to_string());
+            }
+        }
+    }
+    let (mut tips, mut wrong) = (0, Vec::new());
+    for (page, text) in [("index.html", INDEX), ("app.js", APP)] {
+        for (i, _) in text.match_indices(" data-tip") {
+            let tag = text[..i].rfind('<').map_or("", |open| text[open..].split('>').next().unwrap());
+            let classes = tag.split("class=\"").nth(1).map_or("", |c| c.split('"').next().unwrap());
+            if classes.split_whitespace().any(|c| drawn.iter().any(|d| d == c)) {
+                wrong.push(format!("{page}: {tag}>"));
+            }
+            tips += 1;
+        }
+    }
+    wrong.dedup(); // a tag with both data-tip and data-tip-pos
+    assert!(!drawn.is_empty() && tips > 0, "the tooltips or the ::after rules were not found ({tips}, {drawn:?})");
+    assert!(
+        wrong.is_empty(),
+        "a tooltip is its element's ::after, and these draw a part of their own with it too; use ::before for that part:\n{}",
+        wrong.join("\n")
+    );
+}
+
 const NOTES: &str = include_str!("../../ui/whatsnew.js");
 
 /// The `'…'` values given for `key` in whatsnew.js, in order (comments left out).
