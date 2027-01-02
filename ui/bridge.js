@@ -56,6 +56,8 @@ const BT = {
   setFavourite:     (clipId, fav)           => call('set_favourite', { clipId, fav }),
   /** bulk set_favourite, one write */
   setFavourites:    (clipIds, fav)          => call('set_favourites', { clipIds, fav }),
+  /** '' takes the name away again → the name as saved, or null */
+  renameClip:       (clipId, name)          => call('rename_clip', { clipId, name }),
   saveEdits:        (clipId, edits)         => call('save_edits', { clipId, edits }),
   getWaveform:      (clipId, track, points) => call('get_waveform', { clipId, track, points }),
   getKeyframes:     clipId                  => call('get_keyframes', { clipId }),

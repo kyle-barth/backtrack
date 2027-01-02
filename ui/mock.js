@@ -266,7 +266,7 @@ function create(){
     const id = hash(path).toString(16).padStart(8, '0') + hash(path + '#').toString(16).padStart(8, '0');
     const sizeBytes = Math.round(mb*1e6);
     const c = {
-      id, path, fileName, game:g.name, gameId:g.id, recordedAt:at, duration:dur, sizeBytes,
+      id, path, fileName, name:null, game:g.name, gameId:g.id, recordedAt:at, duration:dur, sizeBytes,
       width:ultrawide ? 3440 : 1920, height:ultrawide ? 1440 : 1080, fps:60, videoKbps:Math.round(mb*8000/dur) - tracks.length*160,
       audioTracks:clone(tracks), thumb:thumbKey ? `${THUMBS}${thumbKey}.jpg` : null,
       fav:!!f.fav, edits:f.edits ? clone(f.edits) : null, exports:[], source:'gg',
@@ -427,7 +427,7 @@ function create(){
     rec.marks = rec.marks.filter(m => m > at);
     const vk = r.bitrateMbps*1000, sizeBytes = Math.round((vk + 3*160)*dur/8*1000);
     const id = hash(path).toString(16).padStart(8, '0') + hash(path + '#').toString(16).padStart(8, '0');
-    const c = {id, path, fileName, game, gameId:'rocket-league', recordedAt:at, duration:dur, sizeBytes, width:st.width, height:st.height, fps:r.fps,
+    const c = {id, path, fileName, name:null, game, gameId:'rocket-league', recordedAt:at, duration:dur, sizeBytes, width:st.width, height:st.height, fps:r.fps,
       videoKbps:vk, audioTracks:clone(T3), thumb:null, fav:false, edits:marks.length ? {inT:0, outT:dur, markers:marks} : null, exports:[], source:'backtrack'};
     setTimeout(() => { emit('clip-saved', clone(payload)); emitStatus(); }, 250);
     setTimeout(() => { clips.push(c); emit('library-changed', null); }, 1200);
@@ -512,6 +512,7 @@ function create(){
     },
     set_favourite({clipId, fav}){ need(clipId).fav = !!fav; },
     set_favourites({clipIds, fav}){ (clipIds || []).forEach(need); clipIds.forEach(id => { byId(id).fav = !!fav; }); return delay(30); },
+    rename_clip({clipId, name}){ return need(clipId).name = String(name).replace(/\s+/g, ' ').trim().slice(0, 100).trim() || null; },
     save_edits({clipId, edits}){
       const c = need(clipId);
       if (!(edits && edits.outT > edits.inT)) throw 'Invalid edits: Out must be after In.';
@@ -586,7 +587,7 @@ function create(){
       const c = need(clipId);
       if (!(end > start)) return Promise.reject('The selection is empty.');
       const s0 = Math.max(0, start - 1.2);   // cuts snap to the earlier keyframe
-      const base = c.fileName.replace(/\.mp4$/, '') + '_trim';
+      const base = (c.name || c.fileName.replace(/\.mp4$/, '')).replace(/[<>:"/\\|?*]/g, '_') + '_trim';
       let name = base + '.mp4', n = 2;
       while (usedNames.has(lower(settings.exportDir + '\\' + name))) name = `${base} (${n++}).mp4`;
       const path = settings.exportDir + '\\' + name; usedNames.add(lower(path));
@@ -606,7 +607,7 @@ function create(){
         return clone(c);
       }));
     },
-    list_bin: () => delay(20, [...fullBin].map(([id, {clip:c, trimmedAt, expiresAt}]) => ({id:'full-' + id, clipId:id, fileName:c.fileName, game:c.game, gameId:c.gameId,
+    list_bin: () => delay(20, [...fullBin].map(([id, {clip:c, trimmedAt, expiresAt}]) => ({id:'full-' + id, clipId:id, fileName:c.fileName, name:(byId(id) || c).name, game:c.game, gameId:c.gameId,
       recordedAt:c.recordedAt, thumb:c.thumb, width:c.width, height:c.height, duration:c.duration, sizeBytes:c.sizeBytes, trimmedAt, expiresAt}))),
     // the full clip takes the trimmed one's place (or its old place, if that was deleted), with what was selected still selected
     restore_full({ids}){
@@ -618,7 +619,7 @@ function create(){
           if (!e){ failed.push({id, error:'It’s no longer in the Trim bin.'}); continue; }
           if (restoreFails > 0){ restoreFails--; failed.push({id, error:IN_USE}); continue; }
           const c = e.clip, marks = c.edits && c.edits.markers || [], added = t && t.edits.markers || [];
-          if (t){ Object.assign(c, {fav:t.fav, exports:t.exports}); clips.splice(clips.indexOf(t), 1); }
+          if (t){ Object.assign(c, {name:t.name, fav:t.fav, exports:t.exports}); clips.splice(clips.indexOf(t), 1); }
           c.edits = Object.assign({}, c.edits, t && t.edits, {inT:ms(e.at), outT:ms(e.at + e.len), markers:[...new Set([...marks, ...added.map(m => ms(m + e.at))])].sort((a, b) => a - b)});
           clips.push(c); fullBin.delete(key); e.cut ? cuts.set(key, e.cut) : cuts.delete(key); forgetWave(key); restored.push(id);
         }

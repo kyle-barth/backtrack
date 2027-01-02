@@ -31,6 +31,7 @@ Every call returns a Promise. Failures reject with the backend's human-readable 
 | `getSettings()`, `saveSettings(settings)` | `get_settings`, `save_settings { settings }` |
 | `listClips()` | `list_clips` |
 | `setFavourite(clipId, fav)` | `set_favourite { clipId, fav }` |
+| `renameClip(clipId, name)` → the name as saved, or `null` | `rename_clip { clipId, name }` (`''` takes the name away) |
 | `setFavourites(clipIds, fav)` | `set_favourites { clipIds, fav }` (bulk, one write) |
 | `saveEdits(clipId, {inT,outT,markers,canvas,cropX,cropY,cropH})` | `save_edits { clipId, edits }` (the UI debounces it by 400 ms) |
 | `getWaveform(clipId, track, points)` | `get_waveform { clipId, track, points }` |
@@ -91,6 +92,8 @@ I checked the real branch by running the UI against a fake `window.__TAURI__` th
   - **Game icons:** `gameIcon()` shows the game's own icon (`clip.gameIcon`) in the sidebar, group headings, a game's page and the editor. A game without one shows its initial, and Desktop capture a monitor. The mock has no icons, so it shows initials.
   - **View all:** renders the whole game (all 155) in batches of 48 as you scroll; By date covers every clip, grouped by day and then by month.
   - **By game / By date** is remembered (`localStorage`, `bt.libGroup`), and hidden on a single game's page, where it does nothing. The editor's Previous / Next clip follow it: By date steps through every clip in the order that view shows them; By game (and a single game's page) stays in the clip's game.
+  - **Play icon:** a click on it opens the clip and plays it from its In point, once its sound is ready (`playSoon`, at most 1.5 s). Anywhere else on the thumbnail only opens it.
+  - **Names:** Rename (right-click) turns the clip's title into a text field, wherever it is: a card, the hero or Recent; so does a click on the title in the editor. Enter or a click elsewhere saves, Esc cancels, and an empty name goes back to the date. A refresh of the library waits until the typing is done. A named clip shows its name instead of its date (or its game, where games are mixed), search finds it, and exports are named after it. The file keeps its name.
   - **Clip actions:** favourite, Show in folder, and Move to Recycle Bin (a confirm dialog that names the file, with Cancel focused). They're in the editor and in a new right-click menu on library cards.
   - **Multi-select:** select clips (hover check, Ctrl/Shift+click, right-click → Select, a group's Select all, Space, Ctrl+A) and move them to the Recycle Bin in one go (`trash_check` first: when the Recycle Bin can't keep them the confirm says "Delete permanently"), with Undo (`restore_clips`); or add them to Favourites (`set_favourites`, with Undo).
 - **Editor preview:** a muted `<video>` (`BT.src(clip.path, clip.modified)`: a trim changes the file but not its path). The playhead follows `video.currentTime` on each animation frame. Play/pause, seeking, frame step (1/fps), selection loop and speed all act on the video.

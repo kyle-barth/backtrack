@@ -79,6 +79,8 @@ pub struct Clip {
     pub id: String,
     pub path: String,
     pub file_name: String,
+    /// The name the user gave it, shown instead of when it was recorded.
+    pub name: Option<String>,
     pub game: String,
     pub game_id: String,
     /// The game's icon (icons.rs), if there is one.
@@ -102,6 +104,13 @@ pub struct Clip {
     /// When Backtrack trimmed this file (trim_bin.rs), if it did.
     #[serde(skip)]
     pub trimmed: Option<u64>,
+}
+
+impl Clip {
+    /// What files made from it are named after: the name it was given, or its own file's.
+    pub fn stem(&self) -> String {
+        self.name.clone().unwrap_or_else(|| Path::new(&self.file_name).file_stem().unwrap_or_default().to_string_lossy().into_owned())
+    }
 }
 
 /// Cached ffprobe result for one file.
@@ -143,12 +152,28 @@ impl Probe {
 /// What the user did with a clip, kept in store.json.
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub struct UserEntry {
+    /// The clip's own name. Its file keeps the one it has: its game and its id come from that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default)]
     pub fav: bool,
     #[serde(default)]
     pub edits: Option<Edits>,
     #[serde(default)]
     pub exports: Vec<ExportRecord>,
+}
+
+impl From<&Clip> for UserEntry {
+    fn from(c: &Clip) -> UserEntry {
+        UserEntry { name: c.name.clone(), fav: c.fav, edits: c.edits.clone(), exports: c.exports.clone() }
+    }
+}
+
+/// A clip's name as typed, on one line and no longer than a file name made from it can be. None if nothing's left.
+fn clean_name(name: &str) -> Option<String> {
+    let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = line.chars().filter(|c| !c.is_control()).take(100).collect();
+    Some(short.trim_end().to_string()).filter(|n| !n.is_empty())
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -392,6 +417,7 @@ impl Library {
                 id,
                 path: f.path.to_string_lossy().into_owned(),
                 file_name,
+                name: user.name,
                 game_id: util::slugify(&game),
                 game_icon: None,
                 game,
@@ -505,6 +531,7 @@ impl Library {
         let entry = store.clips.get(&util::path_key(Path::new(&clip.path))).cloned().unwrap_or_default();
         drop(store);
         if let Some(c) = self.clips.lock().unwrap().iter_mut().find(|c| c.id == id) {
+            c.name = entry.name.clone();
             c.fav = entry.fav;
             if entry.edits.is_some() {
                 c.edits = entry.edits.clone();
@@ -516,6 +543,13 @@ impl Library {
 
     pub fn set_fav(&self, id: &str, fav: bool) -> Result<(), String> {
         self.with_entry(id, |e| e.fav = fav)
+    }
+
+    /// Name a clip, or with nothing to call it, go back to showing when it was recorded. → the name it has now.
+    pub fn set_name(&self, id: &str, name: &str) -> Result<Option<String>, String> {
+        let name = clean_name(name);
+        self.with_entry(id, |e| e.name = name.clone())?;
+        Ok(name)
     }
 
     pub fn save_edits(&self, id: &str, edits: Edits) -> Result<(), String> {
@@ -676,6 +710,7 @@ pub fn read_clip(tools: &Tools, path: &Path) -> Result<Clip, String> {
         id: util::fnv_hex(&util::path_key(path)),
         path: path.to_string_lossy().into_owned(),
         file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        name: None,
         game_id: util::slugify(&game),
         game_icon: None,
         game,
@@ -813,6 +848,33 @@ mod tests {
         assert_eq!(again.clips["c:\\clips\\a.mp4"].edits.as_ref().unwrap().in_t, 1.0);
     }
 
+    /// A clip's name is one line that fits in a file name. Clips without one have no trace of it in store.json.
+    #[test]
+    fn names_are_cleaned_and_saved() {
+        assert_eq!(clean_name("  Ace on\tMirage \n"), Some("Ace on Mirage".into()));
+        assert_eq!(clean_name(" \n "), None);
+        assert_eq!(clean_name(&"é".repeat(150)).unwrap().chars().count(), 100);
+
+        let old: UserEntry = serde_json::from_str(r#"{"fav":true}"#).unwrap();
+        assert_eq!(old.name, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("name"));
+
+        let lib = library(vec![clip("a")]);
+        assert_eq!(lib.set_name("a", " Ace: 1v5? ").unwrap(), Some("Ace: 1v5?".into()));
+        let c = lib.get("a").unwrap();
+        assert_eq!((c.name.as_deref(), c.stem().as_str(), c.file_name.as_str()), (Some("Ace: 1v5?"), "Ace: 1v5?", "a.mp4"));
+        // Undo after a delete brings it back with the rest
+        let gone = lib.forget("a").unwrap();
+        assert_eq!(gone.entry.as_ref().unwrap().name.as_deref(), Some("Ace: 1v5?"));
+        lib.remember(gone);
+        assert_eq!(lib.user(Path::new(&c.path)).unwrap().name.as_deref(), Some("Ace: 1v5?"));
+
+        let lib = library(vec![Clip { name: Some("Ace".into()), ..clip("b") }]);
+        assert_eq!(lib.set_name("b", "").unwrap(), None);
+        assert_eq!(lib.get("b").unwrap().stem(), "b");
+        assert!(lib.set_name("gone", "x").is_err());
+    }
+
     /// The Canvas is saved with the edits (v0.4.9), so thumbnails and exports keep the crop. Edits saved before have
     /// none: the original frame, with a crop starting in the middle.
     #[test]
@@ -826,7 +888,7 @@ mod tests {
 
     fn clip(id: &str) -> Clip {
         Clip {
-            id: id.into(), path: format!("C:\\Clips\\{id}.mp4"), file_name: format!("{id}.mp4"), game: "Rocket League".into(),
+            id: id.into(), path: format!("C:\\Clips\\{id}.mp4"), file_name: format!("{id}.mp4"), name: None, game: "Rocket League".into(),
             game_id: "rocket-league".into(), game_icon: None, recorded_at: 0, duration: 60.0, size_bytes: 1 << 20, width: 1920, height: 1080,
             fps: 60.0, video_kbps: 25_000.0, audio_tracks: vec![], thumb: None, fav: false, edits: None, exports: vec![],
             source: "backtrack".into(), modified: 0, trimmed: None,

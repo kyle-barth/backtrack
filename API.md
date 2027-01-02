@@ -22,6 +22,7 @@ type Clip = {
   id: string;              // stable id (hash of the path)
   path: string;            // absolute path to the .mp4
   fileName: string;        // "Rocket-League__2026-11-20__00-01-27.mp4"
+  name: string | null;     // the name the user gave it (rename_clip), shown instead of when it was recorded; null = none
   game: string;            // display name, e.g. "Rocket League", "Call of Duty®", "Desktop capture"
   gameId: string;          // slug for grouping, e.g. "rocket-league"
   gameIcon: string | null; // absolute path to the game's icon (.ico or .jpg), the same for all its clips; null if none was found on this PC.
@@ -60,6 +61,7 @@ type FullClip = {           // the full version of a trimmed clip, in the Trim b
   id: string;              // its own id, not the clip's
   clipId: string;          // the trimmed clip's id
   fileName: string; game: string; gameId: string; recordedAt: number;
+  name: string | null;     // the trimmed clip's name
   width: number; height: number;
   thumb: string | null;
   duration: number; sizeBytes: number;   // of the full version
@@ -111,6 +113,7 @@ type ExportProgress = { stage: "analyse" | "encode" | "copy" | "finish"; percent
 | `save_settings` | `{ settings: Settings }` | `Settings` | Changing `clipDirs` triggers a rescan and a `library-changed` event. |
 | `list_clips` | none | `Clip[]` | Newest first. The first call scans and probes (cached on disk afterwards, so it's fast). |
 | `set_favourite` | `{ clipId, fav }` | none | |
+| `rename_clip` | `{ clipId, name }` | `string \| null` | The clip's own name, kept with its favourite and edits. Its file isn't renamed: the clip's id, and its game when the file has no details, come from that. Returns the name as saved (one line, at most 100 characters), or `null` if nothing's left of it: the clip has no name then. Exports and trimmed copies are named after it. |
 | `save_edits` | `{ clipId, edits: { inT, outT, markers, canvas, cropX, cropY, cropH } }` | none | Debounce calls (≈400 ms). A new In point starts making the clip's new thumbnail (its first trimmed frame); `library-changed` follows when it's ready. |
 | `get_waveform` | `{ clipId, track, points }` | `number[]` | `track` = audio index, `points` = how many peaks (0..1) to return, spread over the whole clip. Cached. ≈0.3–1 s the first time. |
 | `get_keyframes` | `{ clipId }` | `number[]` | Keyframe times in seconds, sorted. Read from the packet index with ffprobe (no decoding, ≈0.2 s for 200 MB; cached). The editor uses them to scrub fast: while a drag moves quickly it seeks to the nearest keyframe (≈10 ms to decode) and lands on the exact frame when the drag slows or stops. |

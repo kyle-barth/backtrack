@@ -280,7 +280,7 @@ mod tests {
             id: path.to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), file_name: "src.mp4".into(), game: "G".into(),
             game_id: "g".into(), game_icon: None, recorded_at: 0, duration: secs as f64, size_bytes, width: 1280, height: 720, fps: 60.0,
             video_kbps: size_bytes as f64 * 8.0 / 1000.0 / secs as f64, audio_tracks: vec![AudioTrack { index: 0, name: "T".into(), channels: 1 }],
-            thumb: None, fav: false, edits: None, exports: vec![], source: "gg".into(), modified: 0, trimmed: None,
+            thumb: None, name: None, fav: false, edits: None, exports: vec![], source: "gg".into(), modified: 0, trimmed: None,
         }
     }
 

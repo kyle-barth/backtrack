@@ -111,11 +111,13 @@ fn trim_twice_and_restore() {
     let shared = library::ExportRecord { path: "x.mp4".into(), size_bytes: 1, preset: "d20".into(), width: 1, height: 1, fps: 60, at: 5 };
     h.lib.set_fav(&was.id, true).unwrap();
     h.lib.add_export(&was.id, shared).unwrap();
+    h.lib.set_name(&was.id, "Overtime winner").unwrap();
     h.lib.save_edits(&was.id, Edits { in_t: 4.25, out_t: 9.5, markers: vec![1.0, 5.0, 7.5], canvas: "9:16".into(), crop_x: 0.2, ..Edits::default() }).unwrap();
 
     h.trim(4.25, 9.5).unwrap();
     let c = h.clip();
     assert_eq!((&c.id, &c.path, c.recorded_at, &c.game, c.fav, c.exports.len()), (&was.id, &was.path, 1790000000000, &was.game, true, 1));
+    assert_eq!(c.name.as_deref(), Some("Overtime winner"));
     assert_eq!(c.audio_tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Game", "Mic"]);
     assert!(close(c.duration, 5.25), "{}", c.duration);
     assert!(c.size_bytes < was.size_bytes && c.modified > was.modified);
@@ -125,12 +127,15 @@ fn trim_twice_and_restore() {
     let own = format!("{}-{:x}-in-0.jpg", c.id, c.trimmed.unwrap());
     assert!(c.thumb.as_deref().unwrap().ends_with(&own), "its own picture is there straight away: {:?}", c.thumb);
 
-    let full = h.bin.list();
+    let full = h.bin.list(&h.lib);
     assert_eq!(full.len(), 1);
     assert_eq!((&full[0].clip_id, full[0].size_bytes, full[0].duration, full[0].recorded_at), (&was.id, was.size_bytes, was.duration, was.recorded_at));
     assert_eq!(full[0].expires_at, Some(full[0].trimmed_at + DAY));
-    assert!(full[0].thumb.is_some());
+    assert!(full[0].thumb.is_some() && full[0].name.as_deref() == Some("Overtime winner"));
     assert!(!h.folder().join("Rocket-League__2026-09-21__14-13-20.part.mp4").exists());
+    // Renamed while it's in the bin: both versions have the new name.
+    h.lib.set_name(&was.id, "Overtime").unwrap();
+    assert_eq!(h.bin.list(&h.lib)[0].name.as_deref(), Some("Overtime"));
 
     // Again, from the trimmed clip, with a marker added and one that falls outside. The bin keeps the first full version.
     h.lib.save_edits(&c.id, Edits { in_t: 0.0, out_t: 5.25, markers: vec![0.75, 2.0, 3.25], ..Edits::default() }).unwrap();
@@ -140,7 +145,7 @@ fn trim_twice_and_restore() {
     assert!(close(c2.duration, 1.9), "{}", c2.duration);
     assert_eq!(c2.edits.clone().unwrap().markers, vec![0.9]);
     assert_eq!((h.shows(&path, 0.0), h.shows(&path, 1.0)), (5.3, 6.3), "4.25 + 1.1 s into the full clip");
-    let again = h.bin.list();
+    let again = h.bin.list(&h.lib);
     assert_eq!((again.len(), &again[0].id, again[0].size_bytes), (1, &full[0].id, was.size_bytes));
     assert!(again[0].expires_at > full[0].expires_at, "its 24 hours start over");
     // Only the end, down to the first keyframe's lead-in: the start doesn't move.
@@ -151,11 +156,12 @@ fn trim_twice_and_restore() {
     assert!(ok.len() == 1 && failed.is_empty(), "{failed:?}");
     assert!(std::fs::read(&path).unwrap() == bytes, "the full clip, byte for byte");
     let back = h.clip();
+    assert_eq!(back.name.as_deref(), Some("Overtime"));
     assert_eq!((&back.id, back.duration, back.modified, back.recorded_at, back.fav, back.exports.len(), back.trimmed), (&was.id, was.duration, was.modified, was.recorded_at, true, 1, None));
     let e = back.edits.unwrap();
     assert!(close(e.in_t, 5.35) && close(e.out_t, 6.85), "the part that was kept is selected: {e:?}");
     assert_eq!(e.markers, vec![1.0, 5.0, 6.25, 7.5], "every marker, the added one too");
-    assert!(h.bin.list().is_empty() && !h.folder().exists(), "the bin's folder goes with the last clip");
+    assert!(h.bin.list(&h.lib).is_empty() && !h.folder().exists(), "the bin's folder goes with the last clip");
     h.done();
 }
 
@@ -181,7 +187,7 @@ fn clips_from_other_programs() {
     let fresh = Library::at(&h.root.join("data2"), &h.root.join("cache2")).scan(Some(&h.tools), &h.dirs()).remove(0);
     assert_eq!((fresh.edits.is_none(), fresh.thumb), (true, None));
     std::fs::remove_file(&path).unwrap();
-    h.bin.delete(&[h.bin.list()[0].id.clone()]);
+    h.bin.delete(&[h.bin.list(&h.lib)[0].id.clone()]);
 
     let path = h.record("Portal-2__clip.mp4", &[]);
     let was = h.clip();
@@ -189,7 +195,7 @@ fn clips_from_other_programs() {
     let c = h.clip();
     assert_eq!((c.game.as_str(), c.recorded_at), ("Portal 2", was.recorded_at), "dated by the file, which keeps its creation date");
     std::fs::remove_file(&path).unwrap();
-    h.bin.delete(&[h.bin.list()[0].id.clone()]);
+    h.bin.delete(&[h.bin.list(&h.lib)[0].id.clone()]);
 
     let path = h.record("obs.mkv", &[]);
     let was = h.clip();
@@ -199,7 +205,7 @@ fn clips_from_other_programs() {
     assert!((c.duration - 3.0).abs() < 0.06 && close(e.in_t, 0.5) && close(e.out_t, 3.0), "{} {e:?}", c.duration);
     assert_eq!(h.shows(&path, e.in_t + 0.01), 3.5);
     assert_eq!((c.recorded_at, c.audio_tracks.len()), (was.recorded_at, 2));
-    h.bin.restore(&h.lib, &[h.bin.list()[0].id.clone()]);
+    h.bin.restore(&h.lib, &[h.bin.list(&h.lib)[0].id.clone()]);
     let e = h.clip().edits.unwrap();
     assert!(close(e.in_t, 3.5) && close(e.out_t, 6.0), "{e:?}");
     h.done();
@@ -214,12 +220,12 @@ fn a_clip_thats_in_use_stays_as_it_is() {
     let hold = |p: &Path| std::fs::File::options().read(true).share_mode(1).open(p).unwrap(); // FILE_SHARE_READ
     let open = hold(&path);
     assert_eq!(h.trim(2.0, 5.0).unwrap_err(), "It's open in another program");
-    assert!(h.bin.list().is_empty() && !h.folder().exists() && std::fs::read(&path).unwrap() == bytes);
+    assert!(h.bin.list(&h.lib).is_empty() && !h.folder().exists() && std::fs::read(&path).unwrap() == bytes);
     drop(open);
     assert!(h.trim(0.0, 12.0).is_err() && h.trim(3.0, 3.1).is_err() && h.trim(5.0, 3.0).is_err());
 
     h.trim(2.0, 5.0).unwrap();
-    let (id, short) = (h.bin.list()[0].id.clone(), std::fs::read(&path).unwrap());
+    let (id, short) = (h.bin.list(&h.lib)[0].id.clone(), std::fs::read(&path).unwrap());
     let open = hold(&path);
     assert_eq!(h.trim(0.5, 2.0).unwrap_err(), "It's open in another program");
     let (ok, failed) = h.bin.restore(&h.lib, &[id.clone(), "gone".into()]);
@@ -241,7 +247,7 @@ fn a_clip_thats_in_use_stays_as_it_is() {
     h.done();
 }
 
-/// The trimmed clip can be deleted and the full one restored after it, with the favourite and exports it had. Full
+/// The trimmed clip can be deleted and the full one restored after it, with the name, favourite and exports it had. Full
 /// clips go by themselves after 24 hours, or when they're deleted, and the trimmed clip stays.
 #[test]
 fn deleting_and_running_out() {
@@ -250,38 +256,39 @@ fn deleting_and_running_out() {
     h.trim(2.0, 5.0).unwrap();
     let c = h.clip();
     h.lib.set_fav(&c.id, true).unwrap();
+    h.lib.set_name(&c.id, "Ace").unwrap();
     std::fs::remove_file(&path).unwrap();
     let f = h.lib.forget(&c.id).unwrap();
     h.bin.trimmed_deleted(&path, f.entry.as_ref());
     h.restart();
-    assert_eq!(h.bin.list().len(), 1);
-    h.bin.restore(&h.lib, &[h.bin.list()[0].id.clone()]);
+    assert_eq!(h.bin.list(&h.lib).iter().map(|f| f.name.as_deref()).collect::<Vec<_>>(), [Some("Ace")]);
+    h.bin.restore(&h.lib, &[h.bin.list(&h.lib)[0].id.clone()]);
     let c = h.clip();
-    assert!(c.fav && c.duration > 11.9 && close(c.edits.unwrap().in_t, 2.0));
+    assert!(c.fav && c.name.as_deref() == Some("Ace") && c.duration > 11.9 && close(c.edits.unwrap().in_t, 2.0));
 
     h.trim(2.0, 5.0).unwrap();
-    let at = h.bin.list()[0].trimmed_at;
+    let at = h.bin.list(&h.lib)[0].trimmed_at;
     assert_eq!(h.bin.next_look(at), Duration::from_secs(60));
     assert_eq!(h.bin.next_look(at + DAY - 5_000), Duration::from_secs(5));
     assert!(!h.bin.expire(&h.lib, at + DAY - 1));
-    assert_eq!(h.bin.list().len(), 1);
+    assert_eq!(h.bin.list(&h.lib).len(), 1);
     // It's open somewhere when its time is up: later, then.
     let open = std::fs::File::options().read(true).share_mode(1).open(h.folder().join("a.mp4")).unwrap();
     assert!(!h.bin.expire(&h.lib, at + DAY));
     assert_eq!(h.bin.next_look(at + DAY), Duration::from_secs(60));
     drop(open);
     assert!(h.bin.expire(&h.lib, at + DAY));
-    assert!(h.bin.list().is_empty() && !h.folder().exists() && close(h.clip().duration, 3.0));
+    assert!(h.bin.list(&h.lib).is_empty() && !h.folder().exists() && close(h.clip().duration, 3.0));
 
     // Its file was deleted in Explorer: it isn't listed, and trimming again keeps what's now the fullest version.
     h.trim(0.5, 2.5).unwrap();
     std::fs::remove_file(h.folder().join("a.mp4")).unwrap();
-    assert!(h.bin.list().is_empty());
+    assert!(h.bin.list(&h.lib).is_empty());
     h.trim(0.5, 1.5).unwrap();
-    let l = h.bin.list();
+    let l = h.bin.list(&h.lib);
     assert!(l.len() == 1 && close(l[0].duration, 2.0), "{l:?}");
     assert_eq!(h.bin.delete(&[l[0].id.clone(), "gone".into()]).0.len(), 2, "one that's gone already counts as deleted");
-    assert!(h.bin.list().is_empty() && !h.folder().exists() && close(h.clip().duration, 1.0));
+    assert!(h.bin.list(&h.lib).is_empty() && !h.folder().exists() && close(h.clip().duration, 1.0));
     h.done();
 }
 
@@ -329,14 +336,14 @@ fn power_cuts() {
         assert!(!part.exists(), "{at}");
         if trimmed {
             assert!(close(c.duration, 3.0) && e.in_t == 0.0 && close(e.out_t, 3.0), "{at}: {e:?}");
-            assert_eq!(h.bin.list().len(), 1, "{at}");
+            assert_eq!(h.bin.list(&h.lib).len(), 1, "{at}");
             assert!(std::fs::read(&in_bin).unwrap() == full, "{at}");
         } else {
             assert!(std::fs::read(&path).unwrap() == full && (e.in_t, e.out_t) == (2.0, 5.0), "{at}: {e:?}");
-            assert!(h.bin.list().is_empty() && !h.folder().exists(), "{at}");
+            assert!(h.bin.list(&h.lib).is_empty() && !h.folder().exists(), "{at}");
         }
         h.restart(); // and that's settled
-        assert_eq!(h.bin.list().len(), trimmed as usize, "{at}");
+        assert_eq!(h.bin.list(&h.lib).len(), trimmed as usize, "{at}");
     }
 
     // The second trim of a clip: the old cut or the new one, and the same full version either way.
@@ -354,7 +361,7 @@ fn power_cuts() {
         h.restart();
         let c = h.clip();
         assert!(close(c.duration, dur) && close(c.edits.unwrap().out_t, dur));
-        assert!(h.bin.list().len() == 1 && std::fs::read(&in_bin).unwrap() == full);
+        assert!(h.bin.list(&h.lib).len() == 1 && std::fs::read(&in_bin).unwrap() == full);
     }
 
     // A restore: the full clip is back, but that wasn't saved.
@@ -362,15 +369,15 @@ fn power_cuts() {
     h.restart();
     let e = h.clip().edits.unwrap();
     assert!(close(e.in_t, 3.0) && close(e.out_t, 4.0), "{e:?}");
-    assert!(h.bin.list().is_empty() && !h.folder().exists());
+    assert!(h.bin.list(&h.lib).is_empty() && !h.folder().exists());
 
     // The list itself is lost: full clips that are found get 24 hours more.
     h.trim(2.0, 5.0).unwrap();
     std::fs::remove_file(&list).unwrap();
     h.restart();
-    assert!(h.bin.list().is_empty());
+    assert!(h.bin.list(&h.lib).is_empty());
     assert!(h.bin.adopt(&h.lib, &h.tools, &h.dirs()) && !h.bin.adopt(&h.lib, &h.tools, &h.dirs()));
-    let l = h.bin.list();
+    let l = h.bin.list(&h.lib);
     assert_eq!((l.len(), &l[0].clip_id, l[0].game.as_str(), l[0].expires_at), (1, &was.id, "Rocket League", Some(l[0].trimmed_at + DAY)));
     assert_eq!(h.bin.restore(&h.lib, &[l[0].id.clone()]).0.len(), 1);
     assert!(std::fs::read(&path).unwrap() == full);
@@ -399,12 +406,12 @@ fn the_only_version_never_runs_out() {
     let open = hold(&in_bin);
     h.restart();
     assert!(!h.bin.expire(&h.lib, year));
-    let l = h.bin.list();
+    let l = h.bin.list(&h.lib);
     assert_eq!((l.len(), l[0].expires_at), (1, None), "listed, with no time left to show");
     h.restart();
     drop(open);
     assert!(h.bin.expire(&h.lib, year), "back in its place as soon as it can be");
-    assert!(std::fs::read(&path).unwrap() == full && h.bin.list().is_empty() && !h.folder().exists());
+    assert!(std::fs::read(&path).unwrap() == full && h.bin.list(&h.lib).is_empty() && !h.folder().exists());
 
     // The same, but it's restored by hand first.
     std::fs::create_dir_all(h.folder()).unwrap();
@@ -414,7 +421,7 @@ fn the_only_version_never_runs_out() {
     h.restart();
     drop(open);
     assert_eq!(h.bin.restore(&h.lib, &[v[0].id.clone()]).0.len(), 1);
-    assert!(std::fs::read(&path).unwrap() == full && h.bin.list().is_empty());
+    assert!(std::fs::read(&path).unwrap() == full && h.bin.list(&h.lib).is_empty());
 
     // The drive is unplugged at the next start. Once it's back: undone, or finished.
     let away = h.root.join("away");
@@ -432,9 +439,9 @@ fn the_only_version_never_runs_out() {
         std::fs::rename(&away, &h.clips).unwrap();
         assert!(h.bin.expire(&h.lib, util::now_ms()));
         if clip.is_none() {
-            assert!(std::fs::read(&path).unwrap() == full && h.bin.list().is_empty());
+            assert!(std::fs::read(&path).unwrap() == full && h.bin.list(&h.lib).is_empty());
         } else {
-            let l = h.bin.list();
+            let l = h.bin.list(&h.lib);
             assert_eq!((l.len(), l[0].expires_at), (1, Some(l[0].trimmed_at + DAY)));
             let e = h.clip().edits.unwrap();
             assert!(e.in_t == 0.0 && close(e.out_t, 3.0), "the trimmed clip's own edits: {e:?}");
@@ -447,7 +454,7 @@ fn the_only_version_never_runs_out() {
         std::fs::remove_file(&list).unwrap();
         h.restart();
         assert!(h.bin.adopt(&h.lib, &h.tools, &h.dirs()));
-        assert!(h.bin.list().is_empty() && !h.folder().exists());
+        assert!(h.bin.list(&h.lib).is_empty() && !h.folder().exists());
     };
     std::fs::remove_file(&path).unwrap();
     adopt(&mut h);
@@ -471,11 +478,11 @@ fn nothing_goes_that_shouldnt() {
     h.trim(2.0, 5.0).unwrap();
     let in_bin = h.folder().join("a.mp4");
     std::fs::rename(&in_bin, h.root.join("b.mp4")).unwrap();
-    assert!(h.bin.expire(&h.lib, util::now_ms()) && h.bin.list().is_empty());
+    assert!(h.bin.expire(&h.lib, util::now_ms()) && h.bin.list(&h.lib).is_empty());
     std::fs::create_dir_all(h.folder()).unwrap();
     std::fs::rename(h.root.join("b.mp4"), &in_bin).unwrap();
-    assert!(h.bin.adopt(&h.lib, &h.tools, &h.dirs()) && h.bin.list().len() == 1);
-    assert_eq!(h.bin.restore(&h.lib, &[h.bin.list()[0].id.clone()]).0.len(), 1);
+    assert!(h.bin.adopt(&h.lib, &h.tools, &h.dirs()) && h.bin.list(&h.lib).len() == 1);
+    assert_eq!(h.bin.restore(&h.lib, &[h.bin.list(&h.lib)[0].id.clone()]).0.len(), 1);
     std::fs::remove_file(&path).unwrap();
 
     // A still picture with no noise: 12 s of it is just big enough because of its sound.
@@ -486,6 +493,6 @@ fn nothing_goes_that_shouldnt() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let bytes = std::fs::read(&still).unwrap();
     assert_eq!(h.trim(2.0, 3.0).unwrap_err(), "The selection is too short to keep as a clip");
-    assert!(std::fs::read(&still).unwrap() == bytes && h.bin.list().is_empty() && !h.folder().exists());
+    assert!(std::fs::read(&still).unwrap() == bytes && h.bin.list(&h.lib).is_empty() && !h.folder().exists());
     h.done();
 }

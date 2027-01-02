@@ -27,7 +27,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `ui/` | The frontend. It talks to Rust only through `ui/bridge.js`. Opened in a plain browser, it runs on a mock backend (`ui/mock.js`); see [ui/README.md](ui/README.md). |
 | `API.md` | The contract between the UI and Rust: commands, events and types |
 | `src-tauri/src/main.rs` | Tauri setup, commands, folder watcher, thumbnail worker |
-| `src-tauri/src/library.rs` | Folder scan, cached ffprobe, GG metadata, favourites / edits / export history |
+| `src-tauri/src/library.rs` | Folder scan, cached ffprobe, GG metadata, names / favourites / edits / export history |
 | `src-tauri/src/icons.rs` | Game icons: from Windows' list of installed programs, Steam's files, or the game's program when a clip is saved |
 | `src-tauri/src/export.rs` | Discord size maths, exact copies (cut on a keyframe, marked to open on the In point), two-pass x264, audio mixing, progress, cancel, lossless trim |
 | `src-tauri/src/ahead.rs` | Faster exports (experimental): an export's first pass, made at the lowest priority once the selection has settled, and when it has to stop |
@@ -165,7 +165,7 @@ A version with a suffix, such as `0.2.0-beta.1`, is published as a pre-release.
 
 ## Where data lives
 
-- Settings, favourites, edits, export history and the log: `%APPDATA%\Backtrack\`
+- Settings, clip names, favourites, edits, export history and the log: `%APPDATA%\Backtrack\`
 - Cache (probe index, generated thumbnails, game icons, preview audio): `%LOCALAPPDATA%\Backtrack\`
 - Recordings: `Videos\Backtrack\Clips`
 - Full versions of trimmed clips: a `Backtrack Trim bin` folder next to the clip, there only while it has something in it. Its list is `trim-bin.json` in `%APPDATA%\Backtrack\`

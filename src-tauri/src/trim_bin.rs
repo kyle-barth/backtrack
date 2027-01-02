@@ -60,7 +60,7 @@ struct Full {
     kept: Option<Kept>,
     /// A trim that's under way, or that couldn't be finished or undone yet (`finish`).
     next: Option<Kept>,
-    /// The clip's favourite and exports, and the full version's edits.
+    /// The clip's name, favourite and exports, and the full version's edits.
     user: UserEntry,
     game: String,
     game_id: String,
@@ -78,6 +78,8 @@ pub struct FullClip {
     pub id: String,
     pub clip_id: String,
     pub file_name: String,
+    /// The clip's name, if it was given one.
+    pub name: Option<String>,
     pub game: String,
     pub game_id: String,
     pub recorded_at: u64,
@@ -110,7 +112,7 @@ impl Full {
             size: clip.size_bytes,
             kept: None,
             next: None,
-            user: UserEntry { fav: clip.fav, edits: clip.edits.clone(), exports: clip.exports.clone() },
+            user: clip.into(),
             game: clip.game.clone(),
             game_id: clip.game_id.clone(),
             recorded_at: clip.recorded_at,
@@ -351,7 +353,7 @@ impl TrimBin {
             }
         }
         // 3. Both files are in place. If this is as far as it gets, `recover` does the rest at the next start.
-        if lib.set_user(path, UserEntry { edits: Some(edits), fav: clip.fav, exports: clip.exports.clone() }).is_ok() {
+        if lib.set_user(path, UserEntry { edits: Some(edits), ..clip.into() }).is_ok() {
             let _ = self.save(&fulls);
         }
         util::log("info", &format!("trimmed {} to {start:.3}..{end:.3} ({} → {} bytes)", clip.path, clip.size_bytes, new.size_bytes));
@@ -359,7 +361,7 @@ impl TrimBin {
     }
 
     /// The full clips, newest trim first.
-    pub fn list(&self) -> Vec<FullClip> {
+    pub fn list(&self, lib: &Library) -> Vec<FullClip> {
         let fulls = self.fulls.lock().unwrap();
         let mut out: Vec<FullClip> = fulls
             .iter()
@@ -370,6 +372,8 @@ impl TrimBin {
                     id: f.id.clone(),
                     clip_id: util::fnv_hex(&util::path_key(path)),
                     file_name: path.file_name()?.to_string_lossy().into_owned(),
+                    // The trimmed clip's: it may have been renamed since. If that was deleted, the one it had.
+                    name: lib.user(path).unwrap_or_else(|| f.user.clone()).name,
                     game: f.game.clone(),
                     game_id: f.game_id.clone(),
                     recorded_at: f.recorded_at,
@@ -477,11 +481,12 @@ impl TrimBin {
         Duration::from_millis(next.checked_sub(now).filter(|d| *d > 0).unwrap_or(u64::MAX).clamp(1_000, 60_000))
     }
 
-    /// The trimmed version of a clip was deleted: remember its favourite, exports and edits for when the full one is restored.
+    /// The trimmed version of a clip was deleted: remember its name, favourite, exports and edits for when the full one is
+    /// restored.
     pub fn trimmed_deleted(&self, path: &Path, entry: Option<&UserEntry>) {
         let mut fulls = self.fulls.lock().unwrap();
         let (Some(f), Some(e)) = (fulls.iter_mut().find(|f| f.is_of(path)), entry) else { return };
-        (f.user.fav, f.user.exports) = (e.fav, e.exports.clone());
+        (f.user.name, f.user.fav, f.user.exports) = (e.name.clone(), e.fav, e.exports.clone());
         if let (Some(k), Some(edits)) = (&mut f.kept, &e.edits) {
             k.edits = edits.clone();
         }

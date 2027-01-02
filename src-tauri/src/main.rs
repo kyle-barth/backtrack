@@ -279,6 +279,11 @@ fn set_favourite(state: St, clip_id: String, fav: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn rename_clip(state: St, clip_id: String, name: String) -> Result<Option<String>, String> {
+    state.lib.set_name(&clip_id, &name)
+}
+
+#[tauri::command]
 fn save_edits(app: AppHandle, state: St, clip_id: String, edits: Edits) -> Result<(), String> {
     let was = state.lib.get(&clip_id).and_then(|c| c.edits).map(|e| e.in_t);
     let in_t = edits.in_t;
@@ -454,7 +459,7 @@ async fn trim_clip(app: AppHandle, state: St<'_>, clip_id: String, start: f64, e
 #[tauri::command]
 async fn list_bin(state: St<'_>) -> Result<Vec<trim_bin::FullClip>, String> {
     let st = state.inner().clone();
-    blocking(move || Ok(st.trim_bin.list())).await
+    blocking(move || Ok(st.trim_bin.list(&st.lib))).await
 }
 
 #[derive(Serialize)]
@@ -873,6 +878,7 @@ fn main() {
             save_settings,
             list_clips,
             set_favourite,
+            rename_clip,
             save_edits,
             get_waveform,
             get_keyframes,

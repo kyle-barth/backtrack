@@ -246,7 +246,7 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .hero-info{display:flex;flex-direction:column;justify-content:center;gap:6px;min-width:0}
 .eyebrow{display:flex;align-items:center;gap:8px;color:var(--accent-hi);font-size:var(--fs-cap);font-weight:700;letter-spacing:.08em;text-transform:uppercase}
 .eyebrow .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-.hero h2{font-size:22px;font-weight:650;letter-spacing:-.01em;line-height:1.2}
+.hero h2{font-size:22px;font-weight:650;letter-spacing:-.01em;line-height:1.2;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .hero-meta{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--text-2);font-size:13px}
 .hero-meta span{display:flex;align-items:center;gap:6px}
 .hero-meta svg{color:var(--text-3)}
@@ -285,7 +285,8 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .badge-new{position:absolute;left:8px;top:8px;z-index:2;padding:3px 7px;border-radius:5px;background:var(--accent);color:var(--accent-ink);font:800 10.5px/1.2 var(--font);letter-spacing:.07em;text-transform:uppercase;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .thumb-hover{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .15s;z-index:1;background:rgba(5,7,10,.18)}
 .card:hover .thumb-hover,.hero-thumb:hover .thumb-hover{opacity:1}
-.play-c{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:rgba(10,12,15,.6);backdrop-filter:blur(6px);box-shadow:0 0 0 1px rgba(255,255,255,.25);color:#fff}
+.play-c{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:rgba(10,12,15,.6);backdrop-filter:blur(6px);box-shadow:0 0 0 1px rgba(255,255,255,.25);color:#fff;transition:background .12s,color .12s,transform .12s}
+.thumb-hover .play-c:hover{background:var(--accent);color:var(--accent-ink);transform:scale(1.1)}   /* it plays the clip; the rest of the thumbnail only opens it */
 /* no extra offset: the i-play path is already optically centred (its centroid sits at the middle of the 24×24 box) */
 .quick{position:absolute;right:8px;top:8px;z-index:3;display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:rgba(10,12,15,.72);color:#fff;opacity:0;transition:opacity .15s,background .12s;box-shadow:0 0 0 1px rgba(255,255,255,.14)}
 .card:hover .quick{opacity:1}
@@ -314,11 +315,17 @@ input[type=range].rng{-webkit-appearance:none;appearance:none;background:transpa
 .cb-title img{width:30px;height:30px;border-radius:6px;object-fit:contain;flex:none}
 .cb-name{display:flex;align-items:center;gap:6px;font-size:var(--fs-lg);font-weight:650;white-space:nowrap;min-width:0;padding:4px 6px;margin-left:-6px;border-radius:6px;cursor:text}
 .cb-name span{overflow:hidden;text-overflow:ellipsis}
-.cb-name svg{color:var(--text-3);opacity:0;transition:opacity .12s}
-.cb-name:hover{background:var(--bg-2)}
-.cb-name:hover svg{opacity:1}
+.cb-name svg{color:var(--text-3)}
+.cb-name:hover{background:var(--bg-3)}
+.cb-name:hover svg{color:var(--text-1)}
 .cb-tt{display:flex;flex-direction:column;justify-content:center;min-width:0;gap:1px}
-.cb-tt .cb-name{padding:1px 6px}
+.cb-tt .cb-name{align-self:flex-start;max-width:calc(100% + 6px);padding:1px 6px}
+/* a clip's name being typed, where its title was: same place, same text, so nothing moves */
+.rn{display:block;width:calc(100% + 12px);min-width:0;margin:0 -6px;padding:0 6px;border:0;outline:0;border-radius:5px;background:var(--bg-1);color:var(--text-1);box-shadow:0 0 0 1px var(--accent-line),0 0 0 4px var(--accent-soft)}
+.rn::placeholder{color:var(--text-3);font-weight:500}
+.card-title+.rn,.mini b+.rn{font-weight:600;font-size:13px;line-height:inherit}
+.hero h2+.rn{font-size:22px;font-weight:650;letter-spacing:-.01em;line-height:1.2}
+.cb-name+.rn{font-size:var(--fs-lg);font-weight:650;field-sizing:content;width:auto;min-width:260px;max-width:min(520px,100% + 6px);margin-right:0}
 .saved{align-self:flex-start;display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:500;line-height:1.2;color:var(--text-2);white-space:nowrap;cursor:default}
 .saved svg{color:var(--ok);width:13px;height:13px}
 .saved.busy svg{color:var(--text-3);animation:spin 1s linear infinite}
@@ -1023,8 +1030,7 @@ img.tim.fit{object-fit:contain!important;background:#000}
 .preview:fullscreen #pvImg{object-fit:contain}
 .pv-note{position:absolute;left:12px;bottom:12px;z-index:3;display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:7px;background:rgba(5,7,10,.75);backdrop-filter:blur(6px);font-size:12px;font-weight:600;color:var(--text-2)}
 .pv-note svg{color:var(--warn)}
-.cb-name.static{cursor:default}
-.cb-name.static:hover{background:none}
+
 /* waveform lanes: a subtle shimmer until get_waveform answers */
 .lane-a.loading::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--c) 10%,transparent) 50%,transparent) no-repeat;background-size:30% 100%;animation:shimmer 1.3s linear infinite}
 .lane-a.loading::before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:color-mix(in srgb,var(--c) 22%,transparent)}
@@ -1363,6 +1369,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5l1.7 4.6a3 3 0 0 0 1.8 1.8l4.6 1.7-4.6 1.7a3 3 0 0 0-1.8 1.8L12 19.7l-1.7-4.6a3 3 0 0 0-1.8-1.8L3.9 11.6l4.6-1.7a3 3 0 0 0 1.8-1.8z"/><path d="M19 3v3M17.5 4.5h3"/></symbol>
   <symbol id="i-share" viewBox="0 0 24 24"><circle cx="6.5" cy="12" r="2.5"/><circle cx="17.5" cy="6" r="2.5"/><circle cx="17.5" cy="18" r="2.5"/><path d="M8.7 10.8l6.6-3.6M8.7 13.2l6.6 3.6"/></symbol>
   <symbol id="i-doc" viewBox="0 0 24 24"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></symbol>
+  <symbol id="i-rename" viewBox="0 0 24 24"><path d="M10.5 6.5h-5A2.5 2.5 0 0 0 3 9v6a2.5 2.5 0 0 0 2.5 2.5h5M17.5 6.5h1A2.5 2.5 0 0 1 21 9v6a2.5 2.5 0 0 1-2.5 2.5h-1M14 4v16M11.5 3.5c1.4 0 2.5.3 2.5 1.5 0-1.2 1.1-1.5 2.5-1.5M11.5 20.5c1.4 0 2.5-.3 2.5-1.5 0 1.2 1.1 1.5 2.5 1.5"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4.2L19.3 8.9a2.1 2.1 0 0 0 0-3l-1.2-1.2a2.1 2.1 0 0 0-3 0L4 15.8z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-clips" viewBox="0 0 24 24"><rect x="3" y="7.5" width="14" height="12" rx="2.5"/><path d="M7 4.5h11.5A2.5 2.5 0 0 1 21 7v9"/><path d="M8.5 11v5l4-2.5z" fill="currentColor"/></symbol>
   <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></symbol>
@@ -1437,7 +1444,7 @@ body:has(.toast.show) .selbar [data-tip]:hover::after{display:none}
       <div class="cb-title">
         <span id="cbIcoWrap" style="display:contents"></span>
         <div class="cb-tt">
-          <div class="cb-name static" id="cbName"><span id="cbTitle"></span></div>
+          <button class="cb-name" id="cbName" data-tip="Rename" data-tip-pos="b"><span id="cbTitle"></span><svg class="i xs"><use href="#i-pencil"/></svg></button>
           <span class="saved" id="savedInd" data-tip="In / Out and markers are remembered for this clip." data-tip-pos="b"><svg class="i xs"><use href="#i-check-c"/></svg><span class="st" id="savedTxt">Edits saved</span></span>
         </div>
       </div>

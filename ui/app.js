@@ -72,6 +72,7 @@ function timeLabel(d){let h=d.getHours(),m=d.getMinutes();const ap=h<12?'AM':'PM
 function dayDiff(d){const n=new Date(),a=new Date(d.getFullYear(),d.getMonth(),d.getDate()),b=new Date(n.getFullYear(),n.getMonth(),n.getDate());return Math.round((b-a)/86400000);}
 function dayLabel(d){const n=dayDiff(d);if(n<=0)return 'Today';if(n===1)return 'Yesterday';if(n<7)return DOW[d.getDay()];return MON[d.getMonth()]+' '+d.getDate()+(d.getFullYear()!==new Date().getFullYear()?', '+d.getFullYear():'');}
 const whenLabel=d=>`${dayLabel(d)}, ${timeLabel(d)}`;
+const whenOf=c=>whenLabel(new Date(c.recordedAt));
 const longDate=d=>`${MON[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()} · ${timeLabel(d)}`;
 function ago(ts){
   const m=Math.max(0,Math.round((Date.now()-ts)/60000));
@@ -276,15 +277,19 @@ function durHTML(c,style=''){
   return t?`<span class="dur"${st} data-tip="Selected ${fmtLen(t.a)} – ${fmtLen(t.b)} of ${fmtLen(c.duration)}" data-tip-pos="b">${fmtLen(t.len)} of ${fmtLen(c.duration)}</span>`
     :`<span class="dur"${st}>${fmtLen(c.duration)}</span>`;
 }
+/* a clip goes by its own name once it has one (rename), else by when it was recorded, or by its game where games are mixed */
+function cardText(c,game){
+  const when=whenOf(c),size=fmtMB(MBof(c.sizeBytes)),title=c.name||(game?c.game:when);
+  const meta=c.name?(game?`${esc(c.game)} · ${when}`:`${when} · ${size}`):game?`${when} · ${size}`:`${size} · ${c.height}p${fpsR(c)}`;
+  return `<div class="card-title" title="${esc(title)}">${esc(title)}</div><div class="card-meta">${meta}${frameTag(c)}</div>`;
+}
 function cardHTML(c,opt={}){
-  const fresh=isNewClip(c),d=new Date(c.recordedAt);
-  const title=opt.showGame?c.game:whenLabel(d);
-  const meta=(opt.showGame?`${whenLabel(d)} · ${fmtMB(MBof(c.sizeBytes))}`:`${fmtMB(MBof(c.sizeBytes))} · ${c.height}p${fpsR(c)}`)+frameTag(c);
+  const fresh=isNewClip(c);
   return `<article class="card${fresh?' new':''}${sel.ids.has(c.id)?' is-sel':''}" data-clip="${esc(c.id)}" tabindex="0" aria-label="${esc(cardLbl(c))}">
     <div class="thumb">${thumbHTML(c.thumb,{clip:c})}${fresh?'<span class="badge-new">New</span>':''}${durHTML(c)}
       <div class="thumb-hover"><span class="play-c">${ic('play')}</span></div>${selCk(c)}
       <button class="quick" data-quick="${esc(c.id)}" data-tip="Export for Discord" aria-label="Export for Discord">${ic('upload','sm')}</button></div>
-    <div class="card-body"><div class="card-text"><div class="card-title" title="${esc(title)}">${esc(title)}</div><div class="card-meta">${meta}</div></div>
+    <div class="card-body"><div class="card-text"${opt.showGame?' data-game':''}>${cardText(c,opt.showGame)}</div>
       <div class="flags">${flagsHTML(c)}</div></div>
   </article>`;
 }
@@ -315,22 +320,26 @@ function heroSize(){
   loadKeys(c).then(()=>{const el=$('#heroSend'),n=S.clips[0];if(el&&n&&keyId(n)===keyId(c))el.innerHTML=heroSendHTML(n);},
     err=>BT.log('warn',`get_keyframes(${c.id}) failed: ${errMsg(err)}`));
 }
+function heroMeta(c){
+  const t=trimOf(c),n=c.audioTracks.length;
+  return `${c.name?`<span>${ic('game','xs')}${esc(c.game)}</span>`:''}<span>${ic('clock','xs')}${t?`${fmtLen(t.len)} selected <em class="of">of ${fmtLen(c.duration)}</em>`:fmtLen(c.duration)}</span><span>${ic('video','xs')}${qualLbl(c)}</span><span>${ic('drive','xs')}${fmtMB(MBof(c.sizeBytes))}</span><span>${ic('wave','xs')}${n} audio track${n===1?'':'s'}</span>`;
+}
 function heroHTML(){
   const c=S.clips[0];if(!c)return '';
-  const fresh=isNewClip(c),d=new Date(c.recordedAt),n=c.audioTracks.length;
+  const fresh=isNewClip(c);
   const qp=quickPlan(c),range=`${fmtLen(qp.inT)}–${fmtLen(qp.outT)}`;
   const sess=S.clips.slice(1,3);
   return `<section class="hero">
     <div class="hero-thumb${sel.ids.has(c.id)?' is-sel':''}" data-clip="${esc(c.id)}">${thumbHTML(c.thumb,{eager:true,clip:c})}${fresh?'<span class="badge-new">New</span>':''}${durHTML(c)}<div class="thumb-hover"><span class="play-c">${ic('play')}</span></div>${selCk(c)}</div>
     <div class="hero-info">
       <div class="eyebrow" id="heroEyebrow" data-ts="${c.recordedAt}" data-fresh="${fresh?1:0}"><span class="dot"></span>${fresh?'Just saved':'Newest clip'} · ${ago(c.recordedAt)}</div>
-      <h2>${esc(c.game)} — ${whenLabel(d)}</h2>
-      <div class="hero-meta"><span>${ic('clock','xs')}${trimOf(c)?`${fmtLen(trimOf(c).len)} selected <em class="of">of ${fmtLen(c.duration)}</em>`:fmtLen(c.duration)}</span><span>${ic('video','xs')}${qualLbl(c)}</span><span>${ic('drive','xs')}${fmtMB(MBof(c.sizeBytes))}</span><span>${ic('wave','xs')}${n} audio track${n===1?'':'s'}</span></div>
+      <h2>${esc(clipLbl(c))}</h2>
+      <div class="hero-meta">${heroMeta(c)}</div>
       <div class="hero-actions"><button class="btn primary lg" data-open="${esc(c.id)}">${ic('pencil')}Edit &amp; export</button><button class="btn lg two" data-send="${esc(c.id)}" data-tip="Exports ${range} (${planWhy(qp)}) for Discord right away" data-tip-pos="b">${ic('bolt')}<span class="tl" id="heroSend">${heroSendHTML(c)}</span></button><button class="btn lg sq" data-folder="${esc(c.id)}" data-tip="Show in folder" data-tip-pos="b" aria-label="Show in folder">${ic('folder')}</button></div>
     </div>
     <div class="hero-session">${sess.length?`<div class="cap" style="color:var(--text-3)">Recent</div>`+sess.map(s=>{
       const sub=[s.gameId!==c.gameId?esc(s.game):'',fmtMB(MBof(s.sizeBytes)),isShared(s)?'shared':''].filter(Boolean).join(' · ');
-      return `<div class="mini${sel.ids.has(s.id)?' is-sel':''}" data-clip="${esc(s.id)}"><div class="mt">${thumbHTML(s.thumb,{eager:true,clip:s})}${durHTML(s,'right:4px;bottom:4px;font-size:10.5px;padding:2px 4px')}</div><div style="min-width:0"><b>${whenLabel(new Date(s.recordedAt))}</b><span>${sub}</span></div></div>`;}).join(''):''}
+      return `<div class="mini${sel.ids.has(s.id)?' is-sel':''}" data-clip="${esc(s.id)}"><div class="mt">${thumbHTML(s.thumb,{eager:true,clip:s})}${durHTML(s,'right:4px;bottom:4px;font-size:10.5px;padding:2px 4px')}</div><div style="min-width:0"><b>${esc(s.name||whenOf(s))}</b><span>${sub}</span></div></div>`;}).join(''):''}
     </div></section>`;
 }
 function ffBanner(){
@@ -396,6 +405,7 @@ function dateGroups(){
   return [...groups.values()].sort((a,b)=>lib.sort==='old'?b.rank-a.rank:a.rank-b.rank);
 }
 function renderLibrary(keepScroll){
+  endRename(true);
   for(const id of sel.ids)if(!S.byId[id]){sel.ids.delete(id);sel.failed.delete(id);sel.bulk.delete(id);}   // gone (trashed, moved, folder removed)
   for(const id of sel.pending)if(S.byId[id]){sel.ids.add(id);sel.pending.delete(id);}   // back from the Recycle Bin (Undo)
   if(S.clips.length)lib.emptied=null;
@@ -483,7 +493,7 @@ setInterval(()=>{$$('[data-left]').forEach(x=>x.textContent=leftLbl(+x.dataset.l
 
 document.addEventListener('click',e=>{
   const gt=e.target.closest('[data-go]');if(gt){go(gt.dataset.go);return;}
-  if(!e.target.closest('.lib'))return;
+  if(!e.target.closest('.lib')||rn)return;   // rn: the click began in the name being typed (selecting its text)
   if(e.target.closest('#retryLoad')){loadAll();return;}
   if(e.target.closest('#emptyUndo')){restoreMoved(lastMove);return;}
   const ck=e.target.closest('[data-sel]');if(ck){selClick(ck.dataset.sel,e);return;}
@@ -500,10 +510,10 @@ document.addEventListener('click',e=>{
   const fo=e.target.closest('[data-folder]');if(fo){const c=S.byId[fo.dataset.folder];if(c)BT.reveal(c.path).catch(err=>fail("Couldn't open the folder",err));return;}
   // while selecting, a click on any clip (card, hero, recent) toggles it; Ctrl/Shift+click starts selecting.
   // A double-click opens it in both modes: its second click puts back what the first one toggled.
-  const cl=e.target.closest('[data-clip]');if(cl){const c=S.byId[cl.dataset.clip];if(!c)return;
+  const cl=e.target.closest('[data-clip]');if(cl){const c=S.byId[cl.dataset.clip];if(!c||rnAway)return;
     if(e.detail===2&&dblSel&&dblSel.id===c.id&&Date.now()-dblSel.t<700){setSel([c.id],dblSel.was);dblSel=null;openClip(c);go('editor');return;}
     if(selOn()||e.ctrlKey||e.metaKey||e.shiftKey){dblSel=e.shiftKey||e.ctrlKey||e.metaKey?null:{id:c.id,was:sel.ids.has(c.id),t:Date.now()};selClick(c.id,e);return;}
-    openClip(c);go('editor');return;}
+    openClip(c);go('editor');if(e.target.closest('.play-c'))playSoon();return;}
 });
 let dblSel=null;
 document.addEventListener('contextmenu',e=>{
@@ -518,6 +528,7 @@ document.addEventListener('contextmenu',e=>{
     const n=sel.ids.size,cs=selClips(),allFav=cs.every(x=>x.fav);
     openPop(null,[
       {k:'open',icon:'play',label:'Open in editor',right:'Enter'},
+      {k:'rename',icon:'rename',label:'Rename'},
       {k:'folder',icon:'folder',label:'Show in folder'},
       {k:'desel',icon:'box',label:'Deselect this clip',right:'Space'},
       {sep:true},
@@ -526,6 +537,7 @@ document.addEventListener('contextmenu',e=>{
       {k:'trash',icon:'trash',label:n===1?'Move to Recycle Bin…':`Move ${n} clips to Recycle Bin…`,right:'Del'},
     ],it=>{
       if(it.k==='open'){openClip(c);go('editor');}
+      else if(it.k==='rename')rename(c,titleEl(card,c));
       else if(it.k==='folder')BT.reveal(c.path).catch(err=>fail("Couldn't open the folder",err));
       else if(it.k==='fav')favSelected();else if(it.k==='desel')setSel([c.id],false);else if(it.k==='clear')clearSel();else if(it.k==='trash')trashSelected();
     },'left',at,{head:`<div><b>${n} selected</b>${fmtTotal(selBytes(cs))}</div>`});
@@ -537,6 +549,7 @@ document.addEventListener('contextmenu',e=>{
     {k:'open',icon:'pencil',label:'Edit & export'},
     {k:'send',icon:'bolt',label:`Quick send · ${fmtSecs(qp.len)}`,sub:`${fmtLen(qp.inT)}–${fmtLen(qp.outT)} · ${planWhy(qp)}`},
     {k:'opts',icon:'upload',label:'Export options…'},
+    {k:'rename',icon:'rename',label:'Rename'},
     {k:'fav',icon:c.fav?'star-f':'star',label:c.fav?'Remove from Favourites':'Add to Favourites'},
     {k:'folder',icon:'folder',label:'Show in folder'},
     {sep:true},
@@ -546,6 +559,7 @@ document.addEventListener('contextmenu',e=>{
     if(it.k==='open'){openClip(c);go('editor');}
     else if(it.k==='send')quickSend(c);
     else if(it.k==='opts'){openClip(c);go('export');}
+    else if(it.k==='rename')rename(c,titleEl(card,c));
     else if(it.k==='fav')toggleFav(c);
     else if(it.k==='folder')BT.reveal(c.path).catch(err=>fail("Couldn't open the folder",err));
     else if(it.k==='select'||it.k==='add')selClick(c.id);
@@ -561,6 +575,50 @@ async function toggleFav(c){
   try{await BT.setFavourite(c.id,v);toast(v?'Added to Favourites':'Removed from Favourites','star');}
   catch(e){c.fav=!v;if(ed.clip===c)syncFav();refreshClipUI(c);fail("Couldn't update Favourites",e);}
 }
+/* ---------- a clip's own name: right-click → Rename, or a click on the title in the editor. It's typed in the title's place,
+   shows wherever the clip does, and its exports are named after it. Its file keeps its name: the clip's game, and everything
+   saved about it, go by that. */
+let rn=null,rnAway=false;   // the name being typed: {id, el (the title), inp, was, late (the library changed meanwhile)}; rnAway: this click ended it
+document.addEventListener('pointerdown',e=>{rnAway=!!rn&&!e.target.closest('.rn');},true);
+function titleEl(card,c){   // where a clip with a right-click menu has its title (the library may have been drawn again since)
+  const x=card.isConnected?card:$(`#libScroll [data-clip="${CSS.escape(c.id)}"]`);
+  return x&&(x.matches('.card')?$('.card-title',x):x.matches('.mini')?$('b',x):$('.hero h2'));
+}
+function rename(c,el){
+  if(!c||!el)return;endRename(true);
+  const inp=document.createElement('input'),r=rn={id:c.id,el,inp,was:el.textContent.trim(),late:false};
+  Object.assign(inp,{type:'text',className:'rn',maxLength:100,spellcheck:false,value:r.was,placeholder:whenOf(c)});inp.setAttribute('aria-label','Clip name');
+  inp.addEventListener('keydown',e=>{
+    e.stopPropagation();if(e.isComposing)return;
+    if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();endRename(e.key==='Enter',true);}
+  });
+  inp.addEventListener('blur',()=>{if(rn===r&&document.activeElement!==inp)endRename(true);});   // not when it's the whole window that lost the focus
+  el.hidden=true;el.after(inp);inp.focus({preventScroll:true});inp.select();
+}
+function endRename(save,key){
+  const r=rn;if(!r)return;rn=null;
+  const v=r.inp.value.trim(),c=S.byId[r.id];r.el.hidden=false;
+  if(key&&r.el.closest('.lib'))(r.el.closest('.card')||$('#libScroll')).focus({preventScroll:true});
+  r.inp.remove();
+  if(save&&c&&v!==r.was&&v!==(c.name||''))setName(c.id,v);
+  if(r.late)refetch();
+}
+async function setName(id,v){   // '' goes back to when it was recorded
+  const put=n=>{const c=S.byId[id],f=fullOf(id);if(f)f.name=n;if(c){c.name=n;showName(c);}};
+  const was=S.byId[id].name||null;put(v||null);
+  try{const n=await BT.renameClip(id,v);if((n||'')!==v)put(n||null);}
+  catch(e){put(was);fail("Couldn't rename the clip",e);}
+}
+// in place, so the click that ended the typing still lands on what it was for
+function showName(c){
+  $$(`.lib [data-clip="${CSS.escape(c.id)}"]`).forEach(x=>{
+    const t=$('.card-text',x),k=$('.sel-ck',x);if(k)k.setAttribute('aria-label',`Select ${clipLbl(c)}`);
+    if(t){t.innerHTML=cardText(c,t.hasAttribute('data-game'));x.setAttribute('aria-label',cardLbl(c));}
+    else if(x.matches('.mini'))$('b',x).textContent=c.name||whenOf(c);
+    else if(x.matches('.hero-thumb')){$('.hero h2').textContent=clipLbl(c);$('.hero-meta').innerHTML=heroMeta(c);}
+  });
+  if(ed.clip===c)syncClipChrome();
+}
 /* ---------- multi-select. The selection is a set of clip ids: it outlives re-renders and view changes (search, filter,
    sort, group). The bar always counts everything selected and says when some of it isn't in the current view, the
    sidebar shows how many per game, and the confirm lists them by game, so nothing gets deleted without being shown. */
@@ -570,12 +628,12 @@ const sel={ids:new Set(),anchor:null,failed:new Map(),base:null,ranged:false,   
 const selOn=()=>sel.ids.size>0;
 let grpMap=new Map();   // 'g:<gameId>' | 'd:<day label>' → every clip id in that group (By game shows only 3 of them)
 let lastMove=null;      // {ids, reselect}: what the last move sent to the Recycle Bin, for Undo
-const matchQ=(c,q)=>{const d=new Date(c.recordedAt);return (c.game+' '+whenLabel(d)+' '+longDate(d)+' '+c.fileName).toLowerCase().includes(q);};
+const matchQ=(c,q)=>{const d=new Date(c.recordedAt);return ((c.name||'')+' '+c.game+' '+whenLabel(d)+' '+longDate(d)+' '+c.fileName).toLowerCase().includes(q);};
 const nClips=n=>`${n} clip${n===1?'':'s'}`;
-const clipLbl=c=>`${c.game} — ${whenLabel(new Date(c.recordedAt))}`;
+const clipLbl=c=>c.name||`${c.game} — ${whenOf(c)}`;
 // what a screen reader says on a focused card
 const skippedWhy=w=>String(w||'').startsWith('Skipped');   // left out on purpose (Move N, skip D:), not a failure
-const cardLbl=c=>`${c.game}, ${whenLabel(new Date(c.recordedAt))}${sel.ids.has(c.id)?', selected':''}${sel.failed.has(c.id)?`, ${skippedWhy(sel.failed.get(c.id))?'':'couldn’t move: '}${sel.failed.get(c.id)}`:''}`;
+const cardLbl=c=>`${c.name?c.name+', ':''}${c.game}, ${whenOf(c)}${sel.ids.has(c.id)?', selected':''}${sel.failed.has(c.id)?`, ${skippedWhy(sel.failed.get(c.id))?'':'couldn’t move: '}${sel.failed.get(c.id)}`:''}`;
 const selClips=()=>[...sel.ids].map(id=>S.byId[id]).filter(Boolean);
 const selBytes=cs=>cs.reduce((s,c)=>s+c.sizeBytes,0);
 const selCk=c=>`<button class="sel-ck" data-sel="${esc(c.id)}" role="checkbox" aria-checked="${sel.ids.has(c.id)}" aria-label="Select ${esc(clipLbl(c))}" tabindex="-1" data-tip="Select · Ctrl+click"><i class="cbx"></i></button>`;
@@ -783,8 +841,8 @@ async function trashClip(c){
   }catch(e){closeConfirm(false,true);fail(perm?"Couldn't delete the clip":"Couldn't move the clip to the Recycle Bin",e);return;}
   closeConfirm(true,true);
   setClips(S.clips.filter(x=>x.id!==c.id));   // drop it now; library-changed brings the authoritative list
-  if(perm)toast(`Deleted ${c.fileName} permanently`,'trash');
-  else{const mv={ids:[c.id],after:new Set(sel.ids)};lastMove=mv;undoToast(`Moved ${c.fileName} to the Recycle Bin`,'trash',()=>restoreMoved(mv));}
+  if(perm)toast(`Deleted ${c.name||c.fileName} permanently`,'trash');
+  else{const mv={ids:[c.id],after:new Set(sel.ids)};lastMove=mv;undoToast(`Moved ${c.name||c.fileName} to the Recycle Bin`,'trash',()=>restoreMoved(mv));}
   if(wasOpen){if(next&&S.byId[next.id])openClip(S.byId[next.id]);else{closeClip();go('library');}}
   else if(cur()==='library')renderLibrary(true);else renderSide();
 }
@@ -853,7 +911,7 @@ async function trashSelected(){
   const skip=res.go==='alt',permIds=new Set(res.chk.perm.map(c=>c.id)),skipped=skip?res.list.filter(c=>permIds.has(c.id)):[];
   let list=skip?res.list.filter(c=>!permIds.has(c.id)):res.list,first=true;
   const keptFav=all.length-res.list.length,moved=[],deleted=[];
-  const mv={ids:moved,reselect:true,after:new Set()},file=all.length===1?all[0].fileName:null;
+  const mv={ids:moved,reselect:true,after:new Set()},file=all.length===1?all[0].name||all[0].fileName:null;
   const run=async(cs,perm)=>{if(!cs.length)return {trashed:[],failed:[]};
     try{return await BT.trashClips(cs.map(c=>c.id),perm?{permanent:true}:null);}catch(e){return {rejected:errMsg(e),trashed:[],failed:cs.map(c=>({clipId:c.id,error:errMsg(e)}))};}};
   for(;;){
@@ -934,7 +992,7 @@ function leftLbl(ts){const m=Math.max(1,Math.ceil((ts-Date.now())/60000));return
 function binHTML(b){
   const l=esc(clipLbl(b));
   return `<article class="bin-card"><div class="thumb">${thumbHTML(b.thumb,{clip:b})}${b.expiresAt==null?'':`<span class="dur left" data-left="${b.expiresAt}">${leftLbl(b.expiresAt)}</span>`}<span class="dur">${fmtLen(b.duration)}</span></div>
-    <div class="card-body"><div class="card-text"><div class="card-title" title="${esc(b.game)}">${esc(b.game)}</div><div class="card-meta">${whenLabel(new Date(b.recordedAt))}</div></div>
+    <div class="card-body"><div class="card-text"><div class="card-title" title="${esc(b.name||b.game)}">${esc(b.name||b.game)}</div><div class="card-meta">${b.name?esc(b.game)+' · ':''}${whenOf(b)}</div></div>
       <button class="btn sm" data-restore="${esc(b.id)}" aria-label="Restore ${l}">Restore</button><button class="icon-btn" data-binx="${esc(b.id)}" data-tip="Delete permanently" data-tip-pos="b" aria-label="Delete permanently: ${l}">${ic('trash','sm')}</button></div></article>`;
 }
 // keyboard focus stays on the same button (v), or goes to the one that took its place; out of an emptied bin, to the library
@@ -1263,7 +1321,7 @@ function loadMedia(c,gen){
   if(src){vid.src=src;vid.playbackRate=ed.speed;vid.load();}
   loadKeys(c).then(k=>{if(gen!==ed.gen)return;if(src)vsk.keys=k.times;updateEstimates();},
     err=>BT.log('warn',`get_keyframes(${c.id}) failed: scrubbing seeks exact frames only, and sizes are guessed from the average bitrate: ${errMsg(err)}`));
-  BT.prepareAudio(c.id).then(list=>{
+  ed.sound=BT.prepareAudio(c.id).then(list=>{
     if(gen!==ed.gen)return;
     ed.audio=list.map(a=>{const s=BT.src(a.path);if(!s)return null;const el=new Audio();el.preload='auto';el.src=s;el.playbackRate=ed.speed;return {index:a.index,el};}).filter(Boolean);
     applyVolumes();if(ed.playing)syncAudio(true);
@@ -1351,6 +1409,12 @@ function pause(){
   setPlayIcon();updatePlayhead();
 }
 function toggle(){ed.playing?pause():play();}
+/* the clip that was just opened plays by itself (the play icon on a thumbnail): once its sound is there too, so it doesn't
+   start silent, or after 1.5 s without it */
+function playSoon(){
+  const g=ed.gen,p=playGen;
+  Promise.race([ed.sound,new Promise(r=>setTimeout(r,1500))]).then(()=>{if(g===ed.gen&&p===playGen&&cur()==='editor'&&$('#confirmLayer').hidden)play();});
+}
 function tick(now,g){
   if(!ed.playing||g!==playGen)return;
   if(hasVideo()){
@@ -1562,7 +1626,7 @@ $('#nextClip').addEventListener('click',()=>{const l=navList(),i=l.indexOf(ed.cl
 
 function openClip(c){
   if(!c)return;
-  pause();flushSave();ed.gen++;if(ed.clip&&ed.clip.id!==c.id)stopPreparing();
+  endRename(true);pause();flushSave();ed.gen++;if(ed.clip&&ed.clip.id!==c.id)stopPreparing();
   const dur=c.duration,e=c.edits,mem=mixMem.get(c.id);
   ed.clip=c;ed.dur=dur;
   let a=0,b=dur;
@@ -1591,7 +1655,7 @@ function openClip(c){
 function syncClipChrome(){
   const c=ed.clip,g=S.G[c.gameId],d=new Date(c.recordedAt),dir=dirOf(c.path),n=c.audioTracks.length;
   $('#cbIcoWrap').innerHTML=gameIcon(g||{id:c.gameId,name:c.game,icon:c.gameIcon});
-  $('#cbTitle').textContent=`${c.game} — ${whenLabel(d)}`;$('#cbName').title=`${c.game} — ${whenLabel(d)}`;
+  $('#cbTitle').textContent=clipLbl(c);$('#cbName').setAttribute('aria-label',`Rename ${clipLbl(c)}`);
   $('#mCreated').textContent=longDate(d);$('#mLen').textContent=fmtLen(c.duration);$('#mQual').textContent=qualLbl(c);$('#mSizeSrc').textContent=fmtMB(MBof(c.sizeBytes));
   $('#locLbl').textContent=shortPath(dir,26);$('#locBtn').dataset.tip=c.path;
   const l=navList(),i=l.indexOf(c);$('#cbCount').textContent=i>=0?`${i+1} of ${l.length}`:'';
@@ -1607,6 +1671,7 @@ function syncClipChrome(){
   $('#fileName').textContent=c.fileName;$('#fileName').title=c.path;$('#filePath').textContent=shortPath(dir,40);$('#filePath').title=dir;
   renderActivity();syncFav();
 }
+$('#cbName').addEventListener('click',e=>rename(ed.clip,e.currentTarget));
 function closeClip(){pause();flushSave();stopPreparing();ed.gen++;unloadMedia();ed.clip=null;}
 const PRESET_LBL={d10:'Discord · 10 MB',d20:'Discord · 20 MB',d50:'Discord · 50 MB',d500:'Discord · 500 MB',orig:'Original quality',custom:'Custom size',lossless:'Trimmed copy · lossless'};
 function renderActivity(){
@@ -1799,7 +1864,7 @@ function renderPresets(){
 }
 function renderModal(){
   const c=ed.clip,e=estimate();
-  $('#mSub').innerHTML=`${esc(c.game)} — ${whenLabel(new Date(c.recordedAt))} · <span class="tnum">${fmt(ed.inT)} → ${fmt(ed.outT)}</span> · <b>${e.dur.toFixed(1)} s</b>${ed.canvas==='9:16'?' · vertical 9:16':ed.canvas==='16:9'?' · 16:9 crop':''}`;
+  $('#mSub').innerHTML=`${esc(clipLbl(c))} · <span class="tnum">${fmt(ed.inT)} → ${fmt(ed.outT)}</span> · <b>${e.dur.toFixed(1)} s</b>${ed.canvas==='9:16'?' · vertical 9:16':ed.canvas==='16:9'?' · 16:9 crop':''}`;
   const focused=document.activeElement&&document.activeElement.id==='customMB';
   if(!focused)renderPresets();
   $('#mSize').textContent=fmtMB(e.size);
@@ -1841,7 +1906,7 @@ function renderModal(){
 $('#presetList').addEventListener('click',e=>{const b=e.target.closest('[data-preset]');if(!b||e.target.closest('input'))return;ed.preset=b.dataset.preset;updateEstimates();prepareSoon();if(ed.preset==='custom'){const i=$('#customMB');i&&i.focus();i&&i.select();}});
 $('#presetList').addEventListener('input',e=>{if(e.target.id==='customMB'){const v=parseFloat(e.target.value);if(v>.5){ed.customMB=Math.min(2000,v);updateEstimates();prepareSoon();}}});
 $('#presetList').addEventListener('change',e=>{if(e.target.id==='customMB'&&ed.customMB!==S.settings.customMb)saveSettings({customMb:ed.customMB});});
-function defaultName(){const c=ed.clip;return `${c.fileName.replace(/\.mp4$/i,'')}_${ed.preset==='orig'?'trim':'discord'}`;}
+function defaultName(){const c=ed.clip;return `${c.name||c.fileName.replace(/\.mp4$/i,'')}_${ed.preset==='orig'?'trim':'discord'}`;}
 
 /* ---------- running an export: ExportRequest → export_clip, export-progress events, ExportResult */
 const exp={running:false,gen:0,req:null,est:null,result:null,error:null,direct:false,inflight:null};
@@ -2554,6 +2619,7 @@ function go(r){if(cur()===r)route();else location.hash=r;}
 function updateCrumb(){const r=cur();$('#crumb').textContent=r.startsWith('settings')?`Settings · ${pageName(setPage)}`:r==='library'||!ed.clip?'Library':`Editor · ${ed.clip.game}`;}
 const ROUTES=['library','editor','export','export-done','settings'];
 function route(){
+  endRename(true);
   let r=cur(),deep=null;const dm=r.match(/^settings-([\w-]+)$/);if(dm){deep=dm[1];r='settings';}
   if(!ROUTES.includes(r))r='library';
   const ml=$('#modalLayer'),m=$('#modal'),wasHidden=ml.hidden;
@@ -2705,10 +2771,12 @@ async function loadAll(){
 }
 let refetchT=0,refetching=false,refetchAgain=false;
 async function refetch(){
+  if(rn){rn.late=true;return;}   // after the name that's being typed
   if(refetching){refetchAgain=true;return;}refetching=true;const scan=++scanStarted;
   try{
     const [s,list]=await Promise.all([BT.getSettings(),BT.listClips(),loadBin()]);
     scanDone=Math.max(scanDone,scan);   // folders added before this rescan started stop "Looking for clips…"
+    if(rn){rn.late=true;return;}
     S.settings=s;
     // keep the open clip's unsaved edits; the rest of the editor state (In/Out, playhead, mix) stays as it is
     if(ed.clip&&savePending){const n=list.find(x=>x.id===savePending.clipId);if(n)n.edits=savePending.edits;}

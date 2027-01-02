@@ -581,7 +581,7 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
     let mut plan = plan(way, clip, dur, copy_bytes(clip, start, end, keys.as_deref()), &req.preset, req.limit_mb, frame, crop.h);
     std::fs::create_dir_all(&ctx.out_dir).map_err(|e| format!("Couldn't create the export folder: {e}"))?;
 
-    let default_stem = format!("{}_discord", Path::new(&clip.file_name).file_stem().unwrap_or_default().to_string_lossy());
+    let default_stem = format!("{}_discord", clip.stem());
     let stem = util::sanitize_stem(if req.file_name.trim().is_empty() { &default_stem } else { &req.file_name });
     let final_path = util::unique_path(&ctx.out_dir, &stem, "mp4");
     let part = final_path.with_extension("part.mp4");
@@ -710,7 +710,7 @@ pub fn save_trimmed_copy(tools: &Tools, clip: &Clip, start: f64, end: f64, out_d
     let end = end.clamp(start, clip.duration);
     let cut = CopyCut::new(clip, start, clip_keys(tools, clip).as_deref());
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let stem = format!("{}_trim", Path::new(&clip.file_name).file_stem().unwrap_or_default().to_string_lossy());
+    let stem = format!("{}_trim", clip.stem());
     let out = util::unique_path(out_dir, &util::sanitize_stem(&stem), "mp4");
     let part = out.with_extension("part.mp4");
     let mut args = cut.input(clip, end);
@@ -775,7 +775,7 @@ mod tests {
             game_id: "rocket-league".into(), game_icon: None, recorded_at: 0, duration: 58.333, size_bytes: 194_674_943,
             width: 1920, height: 1080, fps: 60.0, video_kbps: 26104.0,
             audio_tracks: (0..3).map(|i| AudioTrack { index: i, name: format!("T{i}"), channels: 2 }).collect(),
-            thumb: None, fav: false, edits: None, exports: vec![], source: "gg".into(), modified: 0, trimmed: None,
+            thumb: None, name: None, fav: false, edits: None, exports: vec![], source: "gg".into(), modified: 0, trimmed: None,
         }
     }
 

@@ -15,6 +15,10 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.7.3', date: '2027-01-02', title: 'Name your clips', items: [
+    { kind: 'new', text: 'Rename your clips', more: 'Right-click a clip and choose Rename, or click its title in the editor. Search finds clips by name, and the videos you export are named after them.', highlight: true },
+    { kind: 'improved', text: 'The play button on a clip plays it', more: 'Click it in the middle of a thumbnail and the clip opens already playing. Click anywhere else on the thumbnail to just open it.' },
+  ] },
   { version: '0.7.2', date: '2027-01-02', title: 'Faster exports to try', items: [
     { kind: 'new', text: 'Try faster exports', more: 'Backtrack gets started while you’re still picking your selection, so there’s less left to do when you press Export. On our test PC, 30 seconds of video took 5 seconds instead of 9.5. It’s experimental, so it’s off until you turn it on.', go: '#settings-experimental', highlight: true },
     { kind: 'new', text: 'They use more of Discord’s size limit', more: 'Your videos get about 8% more data, so they look a little sharper. Sizes in Backtrack look about 5% smaller while it’s on, because it then counts megabytes the way Discord and Windows do.' },
