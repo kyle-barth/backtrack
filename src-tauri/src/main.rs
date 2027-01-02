@@ -1,6 +1,7 @@
 // Backtrack: a local clip library, trimmer and Discord exporter. Everything runs on this PC.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ahead;
 mod audio;
 mod capture;
 mod export;
@@ -44,6 +45,8 @@ struct AppState {
     /// The full versions of trimmed clips, kept for 24 hours.
     trim_bin: trim_bin::TrimBin,
     job: Job,
+    /// The next export's first pass, made while its selection is still being chosen (experimental: faster exports).
+    ahead: ahead::Ahead,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     thumb_failed: Mutex<HashSet<String>>,
     recorder: Arc<recorder::Recorder>,
@@ -320,6 +323,28 @@ async fn prepare_audio(state: St<'_>, clip_id: String) -> Result<Vec<PreparedTra
     .await
 }
 
+/// The editor's selection has settled: make its export's first pass now (ahead.rs), so that Export has less left to do.
+/// Without a `req` (the clip was closed, or this selection is copied as it is), or with faster exports turned off, stop.
+#[tauri::command]
+async fn prepare_export(state: St<'_>, req: Option<ExportRequest>) -> Result<(), String> {
+    let st = state.inner().clone();
+    if st.job.running.load(Ordering::SeqCst) {
+        return Ok(());   // the export has taken over what was made for it
+    }
+    let turn = st.ahead.turn();
+    blocking(move || {
+        let tools = st.tools().ok_or(FFMPEG_MISSING)?;
+        let on = st.settings.lock().unwrap().faster_exports;
+        let first = match req.filter(|_| on && !winutil::on_battery() && !winutil::game_in_front()) {
+            Some(req) => export::first_pass(&tools, &st.clip(&req.clip_id)?, &req),
+            None => None,
+        };
+        st.ahead.start(turn, &tools, first);
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn export_clip(app: AppHandle, state: St<'_>, req: ExportRequest) -> Result<ExportResult, String> {
     let st = state.inner().clone();
@@ -331,8 +356,13 @@ async fn export_clip(app: AppHandle, state: St<'_>, req: ExportRequest) -> Resul
     let result = blocking(move || {
         let tools = st2.tools().ok_or(FFMPEG_MISSING)?;
         let clip = st2.clip(&req.clip_id)?;
-        let out_dir = PathBuf::from(st2.settings.lock().unwrap().export_dir.clone());
-        let ctx = export::ExportCtx { tools: &tools, clip: &clip, out_dir, job: &st2.job };
+        let (out_dir, faster) = {
+            let s = st2.settings.lock().unwrap();
+            (PathBuf::from(&s.export_dir), s.faster_exports)
+        };
+        let ctx = export::ExportCtx {
+            tools: &tools, clip: &clip, out_dir, job: &st2.job, way: export::Way::of(faster), ahead: faster.then_some(&st2.ahead),
+        };
         let emitter = app.clone();
         let (res, _plan) = export::export(&ctx, &req, |p| {
             let _ = emitter.emit("export-progress", p);
@@ -409,6 +439,7 @@ async fn trim_clip(app: AppHandle, state: St<'_>, clip_id: String, start: f64, e
     let result = blocking(move || {
         let tools = st2.tools().ok_or(FFMPEG_MISSING)?;
         let clip = st2.clip(&clip_id)?;
+        let _hold = st2.ahead.hold();
         st2.trim_bin.trim(&st2.lib, &tools, &st2.job, &clip, start, end)?;
         st2.scan();
         st2.clip(&clip_id)
@@ -439,6 +470,7 @@ async fn restore_full(app: AppHandle, state: St<'_>, ids: Vec<String>) -> Result
     st.start_job()?;
     let st2 = st.clone();
     let result = blocking(move || {
+        let _hold = st2.ahead.hold();
         let (restored, failed) = st2.trim_bin.restore(&st2.lib, &ids);
         Ok(FullsRestored { restored, failed })
     })
@@ -524,6 +556,7 @@ fn open_taskbar_settings() -> Result<(), String> {
 #[tauri::command]
 fn trash_clip(app: AppHandle, state: St, clip_id: String) -> Result<(), String> {
     let clip = state.clip(&clip_id)?;
+    let _hold = state.ahead.hold();
     sys::trash(&clip.path)?;
     state.binned(&clip_id, &clip.path);
     util::log("info", &format!("moved to Recycle Bin: {}", clip.path));
@@ -563,6 +596,7 @@ async fn trash_clips(app: AppHandle, state: St<'_>, clip_ids: Vec<String>, perma
             }
         }
         let paths: Vec<String> = found.iter().map(|(_, p)| p.clone()).collect();
+        let _hold = st.ahead.hold();
         let results = if permanent { sys::delete_all(&paths) } else { sys::trash_all(&paths) };
         let what = if permanent { "deleted" } else { "moved to Recycle Bin" };
         for ((id, path), r) in found.into_iter().zip(results) {
@@ -706,6 +740,7 @@ fn main() {
         icons: icons::GameIcons::load(&util::cache_dir()),
         trim_bin: trim_bin::TrimBin::load(&util::data_dir()),
         job: Job::default(),
+        ahead: ahead::Ahead::default(),
         watcher: Mutex::new(None),
         thumb_failed: Mutex::new(HashSet::new()),
         recorder: recorder::Recorder::new(),
@@ -842,6 +877,7 @@ fn main() {
             get_waveform,
             get_keyframes,
             prepare_audio,
+            prepare_export,
             export_clip,
             cancel_export,
             save_trimmed_copy,
@@ -877,9 +913,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Backtrack")
         .run(|app, event| {
-            // Make sure the capture process never outlives the app.
+            // Make sure no ffmpeg of ours outlives the app: the capture, or a first pass made ahead.
             if let tauri::RunEvent::Exit = event {
-                app.state::<Arc<AppState>>().recorder.stop();
+                let st = app.state::<Arc<AppState>>();
+                st.ahead.quit();
+                st.recorder.stop();
             }
         });
 }
@@ -916,9 +954,12 @@ mod e2e {
 
         let out_dir = util::cache_sub("e2e-exports");
         let job = Job::default();
-        let ctx = export::ExportCtx { tools: &tools, clip, out_dir: out_dir.clone(), job: &job };
         let edits = clip.edits.clone().unwrap_or(Edits { in_t: 24.0, out_t: 48.0, ..Edits::default() });
-        for (preset, limit, canvas) in [("d20", Some(20.0), "16:9"), ("d20", Some(20.0), "9:16")] {
+        for (preset, limit, canvas, way) in [
+            ("d20", Some(20.0), "16:9", export::Way::Usual), ("d20", Some(20.0), "9:16", export::Way::Usual),
+            ("d20", Some(20.0), "16:9", export::Way::Faster), ("d20", Some(20.0), "9:16", export::Way::Faster),
+        ] {
+            let ctx = export::ExportCtx { tools: &tools, clip, out_dir: out_dir.clone(), job: &job, way, ahead: None };
             let req = ExportRequest {
                 clip_id: clip.id.clone(), start: edits.in_t, end: edits.out_t, preset: preset.into(), limit_mb: limit,
                 canvas: canvas.into(), crop_x: 0.5, crop_y: 0.5, crop_h: 1.0,
@@ -934,7 +975,7 @@ mod e2e {
             println!("{preset} {canvas}: {:.2} MB {}x{}@{} v={}k a={}k mode={} in {:.1}s (plan v={}k) last%={last}",
                 res.size_bytes as f64 / 1e6, res.width, res.height, res.fps, res.video_kbps, res.audio_kbps, res.mode,
                 res.elapsed_sec, plan.video_kbps);
-            assert!(res.size_bytes as f64 <= 20e6, "over 20 MB");
+            assert!(res.size_bytes as f64 <= 20.0 * way.mb(), "over 20 MB");
             assert!(res.size_bytes as f64 >= 16.0e6, "wasted the budget");
             let probe = tools.ffprobe_cmd().args(["-v", "error", "-show_entries", "stream=codec_name,width,height,r_frame_rate:format=duration", "-of", "compact"]).arg(&res.path).output().unwrap();
             println!("{}", String::from_utf8_lossy(&probe.stdout));

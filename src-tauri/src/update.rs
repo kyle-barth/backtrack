@@ -40,8 +40,12 @@ pub fn check_at_launch(app: &AppHandle) {
     std::thread::spawn(move || {
         let st = app.state::<Arc<AppState>>().inner().clone();
         let st2 = st.clone();
-        // The installer replaces ffmpeg.exe, so the recorder's ffmpeg must be gone first.
-        let updater = match app.updater_builder().on_before_exit(move || st2.recorder.stop()).build() {
+        // The installer replaces ffmpeg.exe, so the recorder's ffmpeg must be gone first, and a first pass made ahead.
+        let on_exit = move || {
+            st2.ahead.quit();
+            st2.recorder.stop();
+        };
+        let updater = match app.updater_builder().on_before_exit(on_exit).build() {
             Ok(u) => u,
             Err(e) => return util::log("warn", &format!("update: {e}")),
         };

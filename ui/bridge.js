@@ -60,6 +60,8 @@ const BT = {
   getWaveform:      (clipId, track, points) => call('get_waveform', { clipId, track, points }),
   getKeyframes:     clipId                  => call('get_keyframes', { clipId }),
   prepareAudio:     clipId                  => call('prepare_audio', { clipId }),
+  /** the selection has settled: start on its export's first pass. null: stop. */
+  prepareExport:    req                     => call('prepare_export', { req }),
   exportClip:       req                     => call('export_clip', { req }),
   cancelExport:     ()                      => call('cancel_export'),
   saveTrimmedCopy:  (clipId, start, end)    => call('save_trimmed_copy', { clipId, start, end }),

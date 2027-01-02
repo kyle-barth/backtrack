@@ -9,6 +9,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// always gets the CPU first, and they still run at full speed when the CPU is free. Only the recorder, which must
 /// keep up with the screen, runs at normal priority.
 pub(crate) const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
 
 #[derive(Clone, Debug)]
 pub struct Tools {
@@ -22,6 +23,13 @@ impl Tools {
         let mut c = Command::new(&self.ffmpeg);
         c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS).stdin(Stdio::null());
         c.args(["-hide_banner", "-nostdin"]);
+        c
+    }
+
+    /// ffmpeg for work nobody is waiting for (ahead.rs), at the lowest priority: everything else gets the CPU first.
+    pub fn ffmpeg_idle_cmd(&self) -> Command {
+        let mut c = self.ffmpeg_cmd();
+        c.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
         c
     }
 
@@ -115,6 +123,7 @@ mod tests {
         let tools = Tools { ffmpeg: cmd.clone(), ffprobe: cmd };
         assert_eq!(started_priority(tools.ffmpeg_cmd()), BELOW_NORMAL_PRIORITY_CLASS, "ffmpeg_cmd");
         assert_eq!(started_priority(tools.ffprobe_cmd()), BELOW_NORMAL_PRIORITY_CLASS, "ffprobe_cmd");
+        assert_eq!(started_priority(tools.ffmpeg_idle_cmd()), IDLE_PRIORITY_CLASS, "ffmpeg_idle_cmd");
         // A process started without a priority runs at normal, unless its parent runs below normal (it then inherits
         // that), so this half needs the tests themselves to run at normal priority or above.
         let ours = unsafe { GetPriorityClass(GetCurrentProcess()) };

@@ -8,6 +8,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
   - It scans clip folders, probes them with ffprobe and caches the results.
   - It reads the metadata SteelSeries GG writes: game names, trim points, thumbnails and the separate Game / Chat / Mic audio tracks.
   - Exports are two-pass x264, sized to fit a file-size limit.
+  - **Faster exports** (experimental, off by default: Settings → Experimental): the first pass is made in the background while you're still in the editor, the graphics card reads the clip, and x264 works a little less hard (`fast` instead of `medium`). Aiming closer to Discord's limit, counted in MiB, makes up for what that costs in quality. It's `Way::Faster` in `export.rs`; with it off, FFmpeg gets exactly the commands it always did.
 - **Replay buffer:**
   - FFmpeg captures the screen and encodes it on the GPU: AMD AMF, or NVIDIA NVENC through Desktop Duplication, or x264 on the CPU as a fallback.
   - To record NVENC below the monitor's own size, FFmpeg's `scale_d3d11` resizes on the GPU. It's broken in FFmpeg 8.1 to 9.0 at least (Direct3D refuses its textures), so `recorder.rs` tries it with one frame first, and if it fails NVENC gets its frames as AMD does: through Windows Graphics Capture, resized by Windows.
@@ -29,6 +30,7 @@ Backtrack is a [Tauri v2](https://tauri.app) app: a Rust backend and a plain HTM
 | `src-tauri/src/library.rs` | Folder scan, cached ffprobe, GG metadata, favourites / edits / export history |
 | `src-tauri/src/icons.rs` | Game icons: from Windows' list of installed programs, Steam's files, or the game's program when a clip is saved |
 | `src-tauri/src/export.rs` | Discord size maths, exact copies (cut on a keyframe, marked to open on the In point), two-pass x264, audio mixing, progress, cancel, lossless trim |
+| `src-tauri/src/ahead.rs` | Faster exports (experimental): an export's first pass, made at the lowest priority once the selection has settled, and when it has to stop |
 | `src-tauri/src/trim_bin.rs` | Trimming a clip in place, and the Trim bin that keeps full versions for 24 hours |
 | `src-tauri/src/media.rs` | Waveforms, per-track preview audio, keyframe index (with sizes), generated thumbnails |
 | `src-tauri/src/sys.rs` | Copying a file to the clipboard, Explorer, Discord, Recycle Bin |

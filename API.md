@@ -74,6 +74,7 @@ type Settings = {
   customMb: number;            // default 25
   autoCopy: boolean;           // copy the exported file to the clipboard when done (default true)
   quickLen: number;            // seconds for "Quick send" (default 20)
+  fasterExports: boolean;      // experimental: make exports the faster way (default off), see Export maths
   ffmpegPath: string | null;   // read-only: resolved ffmpeg.exe, or null if not found
 };
 
@@ -114,6 +115,7 @@ type ExportProgress = { stage: "analyse" | "encode" | "copy" | "finish"; percent
 | `get_waveform` | `{ clipId, track, points }` | `number[]` | `track` = audio index, `points` = how many peaks (0..1) to return, spread over the whole clip. Cached. ≈0.3–1 s the first time. |
 | `get_keyframes` | `{ clipId }` | `number[]` | Keyframe times in seconds, sorted. Read from the packet index with ffprobe (no decoding, ≈0.2 s for 200 MB; cached). The editor uses them to scrub fast: while a drag moves quickly it seeks to the nearest keyframe (≈10 ms to decode) and lands on the exact frame when the drag slows or stops. |
 | `prepare_audio` | `{ clipId }` | `{ index, name, path }[]` | Extracts each audio track to its own .m4a (stream copy, cached) so the editor can play every track at its own volume with `<audio>` elements kept in sync with a **muted** `<video>`. |
+| `prepare_export` | `{ req: ExportRequest \| null }` | none | For faster exports (`fasterExports`, experimental). The selection has settled: make its export's first pass now, at the lowest priority, so that `export_clip` with the same clip, selection, crop and size has only the second left. Another `req` replaces it; `null` stops it. Does nothing with the setting off, for an exact copy, on battery, with a game in front, or during an export. |
 | `export_clip` | `{ req: ExportRequest }` | `ExportResult` | Emits `export-progress` events while running. Rejects with `"cancelled"` if cancelled. One export at a time. |
 | `cancel_export` | none | none | |
 | `save_trimmed_copy` | `{ clipId, start, end }` | `{ path, sizeBytes }` | Lossless stream copy of every track. Cuts snap to the nearest earlier keyframe. |
@@ -144,12 +146,19 @@ type ExportProgress = { stage: "analyse" | "encode" | "copy" | "finish"; percent
 
 ## Export maths (the backend mirrors the UI's `estimate()`)
 
-- Target = limit × 0.95. `total kbps = target_MB × 8000 / dur`. Audio 128 kbps, or 96 kbps when video would drop below 1500 kbps.
+- 1 MB = 1,000,000 bytes. Target = limit × 0.95. `total kbps = target_bytes / 125 / dur`. Audio 128 kbps, or 96 kbps when video would drop below 1500 kbps.
 - Ladder (video kbps → tier): ≥6000 → 1080p60, ≥3500 → 1080p30, ≥2000 → 720p60, ≥1500 → 720p30, ≥1000 → 480p30 (Low), otherwise 480p30 (Poor).
 - The tier never upscales past the source resolution or fps.
 - `copy` mode: when the selection already fits under the limit at source bitrate and the canvas is the original frame (or the preset is `orig`, which never crops), video is stream-copied and audio is mixed and re-encoded as a single AAC 192 kbps track.
 - `encode` mode: two-pass libx264, then all non-muted tracks are mixed (with volumes) into a single AAC track. Discord only plays the first audio track, so mixing is required.
 - After encoding, if the file is over the limit, the backend re-encodes once at a proportionally lower bitrate.
+
+With `fasterExports` on (experimental), what's different:
+
+- 1 MB = 1,048,576 bytes, the way Discord and Windows count, both in the limits and in every size the UI shows. Only a `custom` limit is still read as 1,000,000 bytes to the megabyte, in case it's for a site that counts that way.
+- Target = limit × 0.98.
+- x264's preset is `fast` instead of `medium`, and the graphics card reads the clip (the CPU, if that fails).
+- The first pass may have been made already (`prepare_export`), and progress then starts at 30%, or part-way there.
 
 ---
 

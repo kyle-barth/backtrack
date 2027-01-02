@@ -39,7 +39,9 @@ const S={settings:null,clips:[],byId:{},games:[],G:{},bin:[],loaded:false,loadEr
 const NEW_MS=30*60000;                                  // "New" = recorded in the last 30 minutes
 const isNewClip=c=>{const d=Date.now()-c.recordedAt;return d>-120000&&d<NEW_MS;};
 const isShared=c=>!!(c.exports&&c.exports.some(e=>e.preset!=='lossless')); // a lossless trimmed copy isn't a Discord share
-const MBof=b=>b/1e6;                                    // the backend's maths use 1 MB = 1,000,000 bytes
+/* The bytes in a megabyte, in the export maths and in every size shown. Faster exports (experimental) count as Discord
+   and Windows do (export.rs Way), so a size can be held against Discord's limit. */
+const faster=()=>!!(S.settings&&S.settings.fasterExports),mbBytes=()=>faster()?1048576:1e6,MBof=b=>b/mbBytes();
 function setClips(list){
   S.clips=[...list].sort((a,b)=>b.recordedAt-a.recordedAt);
   S.byId=Object.fromEntries(S.clips.map(c=>[c.id,c]));
@@ -59,8 +61,9 @@ const MONTH=['January','February','March','April','May','June','July','August','
 const DOW=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 function fmt(t,d=2){const f=Math.pow(10,d);t=Math.round(Math.max(0,t)*f)/f;const m=Math.floor(t/60);let s=(t-m*60).toFixed(d);if(parseFloat(s)<10)s='0'+s;return m+':'+s;}
 const fmtLen=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
-const fmtMB=mb=>mb>=1000?(mb/1000).toFixed(2)+' GB':mb.toFixed(1)+' MB';
-const fmtTotal=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':Math.round(b/1e6)+' MB';
+const gbOf=mb=>mb/(faster()?1024:1000);
+const fmtMB=mb=>mb>=1000?gbOf(mb).toFixed(2)+' GB':mb.toFixed(1)+' MB';
+const fmtTotal=b=>{const mb=MBof(b);return mb>=1000?gbOf(mb).toFixed(1)+' GB':Math.round(mb)+' MB';};
 const fmtK=k=>k>=1000?(k/1000).toFixed(1)+' Mbps':Math.round(k)+' kbps';
 const fmtKfull=k=>Math.round(k).toLocaleString('en-US')+' kbps';
 const fmtNum=n=>String(+(+n).toFixed(1));
@@ -1161,7 +1164,7 @@ function scheduleSave(){
   if(!ed.clip||swapping.has(ed.clip.id))return;const c=ed.clip;
   const edits={inT:r3(ed.inT),outT:r3(ed.outT),markers:ed.markers.map(r3),canvas:ed.canvas,cropX:r3(ed.cropX),cropY:r3(ed.cropY),cropH:r3(ed.cropH)};
   c.edits=edits;savePending={clipId:c.id,edits};setSaved('busy');
-  clearTimeout(saveT);saveT=setTimeout(flushSave,400);
+  clearTimeout(saveT);saveT=setTimeout(flushSave,400);prepareSoon();
 }
 function flushSave(){
   clearTimeout(saveT);const p=savePending;if(!p)return Promise.resolve();savePending=null;
@@ -1538,7 +1541,7 @@ $('#saveCopy').addEventListener('click',async()=>{
   }catch(e){fail("Couldn't save a trimmed copy",e);}
   finally{b.disabled=false;$('#saveCopyLbl').textContent='Save trimmed copy';}
 });
-$('#ecSeg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(!b)return;ed.preset=b.dataset.p;updateEstimates();});
+$('#ecSeg').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(!b)return;ed.preset=b.dataset.p;updateEstimates();prepareSoon();});
 $('#copyPath').addEventListener('click',async()=>{if(!ed.clip)return;toast(await copyText(ed.clip.path)?'File path copied':'Couldn’t copy the path','copy');});
 const revealClip=()=>{if(ed.clip)BT.reveal(ed.clip.path).catch(e=>fail("Couldn't open the folder",e));};
 $('#openFolder').addEventListener('click',revealClip);
@@ -1559,7 +1562,7 @@ $('#nextClip').addEventListener('click',()=>{const l=navList(),i=l.indexOf(ed.cl
 
 function openClip(c){
   if(!c)return;
-  pause();flushSave();ed.gen++;
+  pause();flushSave();ed.gen++;if(ed.clip&&ed.clip.id!==c.id)stopPreparing();
   const dur=c.duration,e=c.edits,mem=mixMem.get(c.id);
   ed.clip=c;ed.dur=dur;
   let a=0,b=dur;
@@ -1604,7 +1607,7 @@ function syncClipChrome(){
   $('#fileName').textContent=c.fileName;$('#fileName').title=c.path;$('#filePath').textContent=shortPath(dir,40);$('#filePath').title=dir;
   renderActivity();syncFav();
 }
-function closeClip(){pause();flushSave();ed.gen++;unloadMedia();ed.clip=null;}
+function closeClip(){pause();flushSave();stopPreparing();ed.gen++;unloadMedia();ed.clip=null;}
 const PRESET_LBL={d10:'Discord · 10 MB',d20:'Discord · 20 MB',d50:'Discord · 50 MB',d500:'Discord · 500 MB',orig:'Original quality',custom:'Custom size',lossless:'Trimmed copy · lossless'};
 function renderActivity(){
   const ex=ed.clip.exports||[];
@@ -1624,6 +1627,10 @@ const LADDER=[
   {k:0,res:480,fps:30,q:'Poor',lv:0},
 ];
 const COPY_AK=192;   // copy mode: video stream-copied, audio mixed to one AAC 192 kbps track
+const fill=()=>faster()?.98:.95;      // how much of a size limit an export aims for (export.rs Way)
+const kbitsOf=mb=>mb*mbBytes()/125;   // kilobits in that many megabytes
+/* A custom size can be for a site that counts 1,000,000 bytes to the megabyte, so it's read as that (export.rs limit_bytes). */
+const capOf=(pid,limit)=>pid==='custom'?MBof(limit*1e6):limit;
 // Discord's upload limit without Nitro: 10 MB until August 2026, now 20 (export.rs DISCORD_FREE_MB).
 // Exports made before then keep their 'd10' preset in a clip's history (PRESET_LBL).
 const DISCORD_FREE_MB=20;
@@ -1648,33 +1655,33 @@ function loadKeys(c){
 /* What an exact copy of a..b takes: it has to begin on the keyframe at or before a (export.rs copy_bytes is the same sum).
    Until the keyframes are read, the clip's average has to do. */
 function copyOf(c,a,b){
-  const k=keyIdx.get(keyId(c)),MB=(video,secs)=>(video+COPY_AK*125*secs)/1e6;
-  if(!k||!k.times.length)return {mb:MB(c.videoKbps*125*(b-a),b-a),vk:c.videoKbps,trimMB:MBof(c.sizeBytes)*(b-a)/c.duration};
+  const k=keyIdx.get(keyId(c)),size=(video,secs)=>MBof(video+COPY_AK*125*secs);
+  if(!k||!k.times.length)return {mb:size(c.videoKbps*125*(b-a),b-a),vk:c.videoKbps,trimMB:MBof(c.sizeBytes)*(b-a)/c.duration};
   const T=k.times,near=a+.5/Math.max(1,c.fps);let i=0,video=0;
   while(i+1<T.length&&T[i+1]<=near)i++;
   const secs=b-(T[i]<=near?T[i]:a);
   for(;i<T.length&&T[i]<b;i++)video+=k.bytes[i]*clamp((b-T[i])/Math.max(1e-6,(i+1<T.length?T[i+1]:Math.max(c.duration,b))-T[i]),0,1);
-  return {mb:MB(video,secs),vk:video/125/secs,trimMB:MBof(video+Math.max(0,c.sizeBytes-k.total)*secs/c.duration)};   // a trimmed copy keeps every audio track
+  return {mb:size(video,secs),vk:video/125/secs,trimMB:MBof(video+Math.max(0,c.sizeBytes-k.total)*secs/c.duration)};   // a trimmed copy keeps every audio track
 }
 // o lets callers estimate another clip / part / limit (the library's Quick send, a running export); encode: never a copy
 function estimate(pid=ed.preset,o={}){
   const c=o.clip||ed.clip,from=o.start!=null?o.start:ed.inT,dur=Math.max(.1,o.dur!=null?o.dur:ed.outT-ed.inT),cv=o.canvas!=null?o.canvas:ed.canvas,vert=cv==='9:16',wide=cv==='16:9'&&isWide(c);
-  const limit=o.limit!==undefined?o.limit:P(pid).limit();
+  const limit=o.limit!==undefined?o.limit:P(pid).limit(),target=capOf(pid,limit)*fill();
   // a crop is never exported taller than the part it keeps (export.rs plan)
   const cropH=o.crop?o.crop.h:o.clip?cropOf(o.clip).h:ed.cropH;
   const srcK=c.sizeBytes*8/1000/c.duration,srcRes=vert||wide?even(c.height*clamp(cropH,MIN_CROP_H,1)):c.height,srcFps=fpsR(c);
   const cp=copyOf(c,from,from+dur),copyMB=cp.mb;
   const base={pid,dur,limit,srcK,vert,wide,srcRes,clip:c,selMB:cp.trimMB};
-  if(pid==='orig'||(limit&&copyMB<=limit*.95&&!vert&&!wide&&!o.encode)){
+  if(pid==='orig'||(limit&&copyMB<=target&&!vert&&!wide&&!o.encode)){
     return Object.assign(base,{mode:'copy',size:copyMB,res:c.height,fps:srcFps,vk:cp.vk,ak:COPY_AK,q:'Original',lv:5,fits:limit?copyMB<=limit:copyMB<=DISCORD_FREE_MB,encSec:Math.max(1,dur/40)});
   }
-  const target=limit*.95;let total=target*8000/dur,ak=128,vk=total-ak;if(vk<1500){ak=96;vk=total-ak;}
+  let total=kbitsOf(target)/dur,ak=128,vk=total-ak;if(vk<1500){ak=96;vk=total-ak;}
   let capped=false;if(vk>20000){vk=20000;capped=true;}
   const L=LADDER.find(l=>vk>=l.k)||LADDER[LADDER.length-1];
-  const size=capped?(vk+ak)*dur/8000:target*.99;
-  const thresholds=LADDER.slice(0,5).map(l=>Object.assign({},l,{maxDur:target*8000/(l.k+(l.k<1500?96:128))}));
+  const size=capped?(vk+ak)*dur/kbitsOf(1):target*.99;
+  const thresholds=LADDER.slice(0,5).map(l=>Object.assign({},l,{maxDur:kbitsOf(target)/(l.k+(l.k<1500?96:128))}));
   // the tier never upscales past the source resolution or frame rate
-  return Object.assign(base,{mode:'encode',size,res:Math.min(L.res,srcRes),fps:Math.min(L.fps,srcFps),vk,ak,q:L.q,lv:L.lv,tier:L,fits:true,target,thresholds,encSec:Math.max(3,dur*.45)});
+  return Object.assign(base,{mode:'encode',size,res:Math.min(L.res,srcRes),fps:Math.min(L.fps,srcFps),vk,ak,q:L.q,lv:L.lv,tier:L,fits:true,target,thresholds,encSec:Math.max(3,dur*(faster()?.38:.45))});
 }
 const even=n=>Math.max(2,Math.round(n/2)*2);
 function resLbl(e){const c=e.clip;if(e.mode==='copy')return `${c.width} × ${c.height}`;const h=e.res;return e.vert?`${even(h*9/16)} × ${h}`:e.wide?`${even(h*16/9)} × ${h}`:`${even(h*c.width/c.height)} × ${h}`;}
@@ -1767,7 +1774,7 @@ function updateEstimates(){
   const plan=tp.fix&&tp.fix.trim?planTrim(tp.fix.trim):null;
   tip.innerHTML=`${ic(tp.icon,'sm')}<span class="tt">${tp.html}</span>${tp.fix?`<button class="btn sm" id="ecFix"${plan?` data-tip="${fmt(plan.inT,1)} – ${fmt(plan.outT,1)} · ${planWhy(plan)}" data-tip-pos="l"`:''}>${tp.fix.label}</button>`:''}`;
   if(tp.fix){const fb=$('#ecFix');
-    fb.onclick=()=>{if(tp.fix.trim)applyTrim(tp.fix.trim);if(tp.fix.preset){ed.preset=tp.fix.preset;updateEstimates();}};
+    fb.onclick=()=>{if(tp.fix.trim)applyTrim(tp.fix.trim);if(tp.fix.preset){ed.preset=tp.fix.preset;updateEstimates();prepareSoon();}};
     // plan is recomputed on hover: the playhead may have moved since this card was drawn
     if(tp.fix.trim){fb.onmouseenter=fb.onfocus=()=>{const p=planTrim(tp.fix.trim);fb.dataset.tip=`${fmt(p.inT,1)} – ${fmt(p.outT,1)} · ${planWhy(p)}`;showGhost(tp.fix.trim);};fb.onmouseleave=fb.onblur=hideGhost;}}
   const [fk,fi,fl]=fitState(e);const fit=$('#ecFit');fit.className='fit '+fk;fit.innerHTML=ic(fi,'xs')+fl;
@@ -1827,12 +1834,12 @@ function renderModal(){
   // the timeline is behind the scrim here, so the callout spells out which part the one-click trim keeps
   const pl=a.fix&&a.fix.trim?planTrim(a.fix.trim):null;
   co.innerHTML=`${ic(a.icon,'lg')}<div class="ct"><b>${a.title}</b>${a.text}${pl?` One click picks <span class="tnum" style="color:var(--text-1);font-weight:600;white-space:nowrap">${fmt(pl.inT,1)} – ${fmt(pl.outT,1)}</span>, ${planWhy(pl)}.`:''}</div>${a.fix?`<button class="btn sm" id="fixBtn">${a.fix.label}</button>`:''}`;
-  if(a.fix)$('#fixBtn').onclick=()=>{if(a.fix.trim)applyTrim(a.fix.trim);if(a.fix.preset){ed.preset=a.fix.preset;updateEstimates();}};
+  if(a.fix)$('#fixBtn').onclick=()=>{if(a.fix.trim)applyTrim(a.fix.trim);if(a.fix.preset){ed.preset=a.fix.preset;updateEstimates();prepareSoon();}};
   $('#audioMix').innerHTML=ed.tracks.length?ed.tracks.map(t=>`<span class="amx${t.muted?' off':''}" style="--c:var(${t.c})"><i></i>${esc(t.name)}${t.muted?'':` ${t.vol}%`}</span>`).join(''):'<span class="amx off"><i></i>No audio</span>';
   $('#mExport').innerHTML=`${ic('upload')}${e.mode==='copy'?'Export copy':'Export'}<kbd>Enter</kbd>`;
 }
-$('#presetList').addEventListener('click',e=>{const b=e.target.closest('[data-preset]');if(!b||e.target.closest('input'))return;ed.preset=b.dataset.preset;updateEstimates();if(ed.preset==='custom'){const i=$('#customMB');i&&i.focus();i&&i.select();}});
-$('#presetList').addEventListener('input',e=>{if(e.target.id==='customMB'){const v=parseFloat(e.target.value);if(v>.5){ed.customMB=Math.min(2000,v);updateEstimates();}}});
+$('#presetList').addEventListener('click',e=>{const b=e.target.closest('[data-preset]');if(!b||e.target.closest('input'))return;ed.preset=b.dataset.preset;updateEstimates();prepareSoon();if(ed.preset==='custom'){const i=$('#customMB');i&&i.focus();i&&i.select();}});
+$('#presetList').addEventListener('input',e=>{if(e.target.id==='customMB'){const v=parseFloat(e.target.value);if(v>.5){ed.customMB=Math.min(2000,v);updateEstimates();prepareSoon();}}});
 $('#presetList').addEventListener('change',e=>{if(e.target.id==='customMB'&&ed.customMB!==S.settings.customMb)saveSettings({customMb:ed.customMB});});
 function defaultName(){const c=ed.clip;return `${c.fileName.replace(/\.mp4$/i,'')}_${ed.preset==='orig'?'trim':'discord'}`;}
 
@@ -1844,6 +1851,22 @@ function buildRequest(range){
     canvas:ed.canvas,cropX:r3(ed.cropX),cropY:r3(ed.cropY),cropH:r3(ed.cropH),
     tracks:ed.tracks.map(t=>({index:t.index,volume:Math.round(t.vol)/100,muted:!!t.muted})),
     fileName:($('#fname').value||'').trim()||defaultName(),copyToClipboard:!!$('#autoCopy').checked};
+}
+/* Faster exports (experimental): the first of an export's two passes only looks at the video, so the backend makes it
+   while you're still here, once the selection has settled (ahead.rs). Only after you change something or open the export
+   options: most clips are opened to be watched. Whatever it has found or is still doing for another selection goes when
+   the next one starts. */
+const prep={t:0,on:false};
+function prepareSoon(ms=1000){clearTimeout(prep.t);prep.t=setTimeout(prepareNow,ms);}
+function prepareNow(){
+  if(!faster()||!ed.clip||exp.running||restoring()||document.hidden)return;
+  const e=estimate(),req=e.mode==='encode'&&e.lv>0?buildRequest():null;
+  if(!req&&!prep.on)return;
+  prep.on=!!req;BT.prepareExport(req).catch(err=>BT.log('warn','prepare_export failed: '+errMsg(err)));
+}
+function stopPreparing(){
+  clearTimeout(prep.t);if(!prep.on)return;
+  prep.on=false;BT.prepareExport(null).catch(()=>{});
 }
 const reqEstimate=(req,encode)=>{const c=S.byId[req.clipId]||ed.clip;return estimate(req.preset,{encode,clip:c,start:req.start,dur:req.end-req.start,canvas:req.canvas,crop:{h:req.cropH},limit:req.limitMb});};
 /* export right away with the current size (split button, E, rail, library Quick send) */
@@ -1886,6 +1909,7 @@ BT.on('export-progress',p=>{
   $('#pEta').textContent=p.stage==='finish'?'Finishing…':p.etaSec==null?'Estimating time…':`about ${Math.max(1,Math.round(p.etaSec))} s left`;
 });
 function runExport(req){
+  clearTimeout(prep.t);
   const g=++exp.gen;exp.req=req;exp.est=reqEstimate(req);exp.error=null;exp.running=true;
   const m=$('#modal');m.dataset.view='progress';renderProgressStart(req);
   if(cur()!=='export'&&cur()!=='export-done')location.hash='export';else route();
@@ -2066,6 +2090,7 @@ function renderSettings(){
   $('#customRow').classList.toggle('dim',s.defaultPreset!=='custom');
   $('#exWhere').textContent=shortPath(s.exportDir,44);$('#exWhere').title=s.exportDir;
   $$('[data-sw="autocopy"]').forEach(x=>{x.classList.toggle('on',!!s.autoCopy);x.setAttribute('aria-checked',!!s.autoCopy);});
+  $$('[data-sw="faster"]').forEach(x=>{x.classList.toggle('on',faster());x.setAttribute('aria-checked',faster());});
   $$('[data-set="quicklen"] button').forEach(b=>b.classList.toggle('on',+b.dataset.v===+s.quickLen));
   $('#exDir').textContent=shortPath(s.exportDir,30);$('#exDirBox').title=s.exportDir;
   const ex=S.clips.flatMap(c=>c.exports||[]).filter(x=>under(x.path,s.exportDir));
@@ -2135,7 +2160,7 @@ function renderSetNav(){
   setHTML($('#snEx'),s.ffmpegPath?'':`${ic('alert','xs')}No FFmpeg`);
   const miss=s.clipDirs.filter(d=>folderState(d).gone).length;
   setHTML($('#snFo'),miss?`${ic('alert','xs')}${miss} missing`:'');
-  setHTML($('#snXp'),r&&r.ownRecorder?'On':'');
+  setHTML($('#snXp'),faster()||r&&r.ownRecorder?'On':'');
 }
 /* Buffer length, resolution, frame rate and bitrate: a click, Space or Enter saves at once; arrow keys (soon) show the
    choice at once (hints, pill) and save 400 ms after the last key, so the buffer restarts once, not once per step */
@@ -2155,6 +2180,8 @@ $$('.seg[data-set]').forEach(s=>s.addEventListener('click',e=>{const b=e.target.
 $('#customMbSet').addEventListener('change',e=>{const v=parseFloat(e.target.value);if(!(v>.5)){e.target.value=fmtNum(S.settings.customMb);toast('Type a size in MB, like 25','alert');return;}
   saveSettings({customMb:Math.min(2000,Math.round(v*10)/10)},['Custom size saved','check']);});
 $$('[data-sw="autocopy"]').forEach(x=>x.addEventListener('click',()=>saveSettings({autoCopy:!S.settings.autoCopy})));
+$$('[data-sw="faster"]').forEach(x=>x.addEventListener('click',()=>{const on=!faster();stopPreparing();
+  saveSettings({fasterExports:on},[on?'Faster exports are on':'Exports are made the usual way again','check']);}));
 $('#addFolder').addEventListener('click',async()=>{
   let p;try{p=await BT.pickFolder({title:'Choose a clip folder'});}catch(e){fail("Couldn't open the folder picker",e);return;}
   if(!p)return;
@@ -2553,7 +2580,7 @@ function route(){
   if(screen==='editor')nextFrame(()=>{renderTimeline();positionCrop();fitInspector();});
   if(r==='export'){
     pause();ml.hidden=false;
-    if(m.dataset.view!=='progress'&&m.dataset.view!=='error'){m.dataset.view='setup';$('#fname').value=defaultName();$('#autoCopy').checked=S.settings.autoCopy;renderModal();}
+    if(m.dataset.view!=='progress'&&m.dataset.view!=='error'){m.dataset.view='setup';$('#fname').value=defaultName();$('#autoCopy').checked=S.settings.autoCopy;renderModal();prepareSoon(300);}
   } else if(r==='export-done'){
     pause();ml.hidden=false;
     if(exp.running)m.dataset.view='progress';

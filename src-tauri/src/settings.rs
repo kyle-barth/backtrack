@@ -12,6 +12,8 @@ pub struct Settings {
     pub custom_mb: f64,
     pub auto_copy: bool,
     pub quick_len: f64,
+    /// Experimental: make exports the faster way (export.rs `Way::Faster`, ahead.rs).
+    pub faster_exports: bool,
     /// Read-only, filled in at runtime with the resolved ffmpeg.exe.
     pub ffmpeg_path: Option<String>,
     pub recorder: RecorderSettings,
@@ -133,6 +135,7 @@ impl Default for Settings {
             custom_mb: 25.0,
             auto_copy: true,
             quick_len: 20.0,
+            faster_exports: false,
             ffmpeg_path: None,
             recorder: RecorderSettings::default(),
         }
@@ -201,7 +204,7 @@ mod tests {
         assert_eq!((r.buffer_secs, r.resolution, r.bitrate_mbps, r.monitor), (120, 1440, 40, 1));
         assert!(r.start_with_windows && !r.confirm);
         assert!(r.auto_update, "new setting: on by default");
-        assert!(!r.own_recorder, "experimental: off until someone turns it on");
+        assert!(!r.own_recorder && !s.faster_exports, "experimental: off until someone turns it on");
         assert_eq!(r.hotkeys.save, "Alt+S", "missing hotkeys fall back to the defaults");
         assert_eq!(s.clip_dirs, vec!["D:\\Clips".to_string()]);
     }

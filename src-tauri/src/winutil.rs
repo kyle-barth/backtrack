@@ -305,8 +305,25 @@ pub fn play_chime() {
     }
 }
 
+/// Whether this PC is running on its battery.
+pub fn on_battery() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    unsafe {
+        let mut s: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0
+    }
+}
+
+/// Someone is waiting now for an ffmpeg that was started at the lowest priority: run it like every other helper.
+pub fn raise_to_below_normal(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    unsafe {
+        windows_sys::Win32::System::Threading::SetPriorityClass(child.as_raw_handle(), crate::ffmpeg::BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
 /// Whether a game seems to be in front, for things that shouldn't happen mid-match (installing an update, the "updated"
-/// pop-up): a game running exclusive full screen, a known game in front, or a window covering its whole monitor
+/// pop-up, an export's first pass made ahead): a game running exclusive full screen, a known game in front, or a window covering its whole monitor
 /// (borderless full screen) that isn't an app that's never a game (a browser playing a video full screen, say).
 pub fn game_in_front() -> bool {
     if exclusive_fullscreen() {

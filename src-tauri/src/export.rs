@@ -5,9 +5,13 @@
 //! close to the requested size. Every non-muted audio track is mixed into one AAC track, because Discord
 //! only plays the first audio track of a file.
 //!
+//! There's a faster way too, experimental and off by default (`Way::Faster`, Settings > Experimental). The first pass
+//! only looks at the video, so ahead.rs makes it while the selection is still being chosen, when it can.
+//!
 //! A selection that already fits is copied instead, video untouched. Whether it fits is counted from the bytes that
 //! part of the file really holds (`copy_bytes`), not the clip's average bitrate, and checked again once it's written.
 
+use crate::ahead::{Ahead, FirstPass};
 use crate::ffmpeg::Tools;
 use crate::library::Clip;
 use crate::media::{self, Keyframes};
@@ -15,14 +19,55 @@ use crate::util;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
 /// Discord's upload limit without Nitro (10 MB until August 2026), used when a request names no limit. app.js has
 /// the same number as DISCORD_FREE_MB.
 pub const DISCORD_FREE_MB: f64 = 20.0;
+
+/// How exports that have to fit a limit are made.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Way {
+    /// As always.
+    Usual,
+    /// Experimental: the graphics card reads the clip, x264 works a little less hard, and its first pass is made ahead.
+    /// What that would cost in quality comes back by using more of the limit.
+    Faster,
+}
+
+impl Way {
+    pub fn of(faster_exports: bool) -> Way {
+        if faster_exports { Way::Faster } else { Way::Usual }
+    }
+
+    /// The bytes in a megabyte. Discord's limits are 20, 50 and 500 MiB by its own documentation, so the faster way
+    /// counts as Discord and Windows do. app.js counts the same way, and shows every size in that unit (mbBytes).
+    pub fn mb(self) -> f64 {
+        match self { Way::Usual => 1e6, Way::Faster => 1_048_576.0 }
+    }
+
+    /// How much of a limit an export aims for. Two passes land close to their target (0.8% over at most in tests), and
+    /// a file that comes out over the limit is encoded again. app.js has the same numbers.
+    fn fill(self) -> f64 {
+        match self { Way::Usual => 0.95, Way::Faster => 0.98 }
+    }
+
+    /// x264's preset, for both passes. With `fast` the second pass is about 15% less work than with `medium`, and that
+    /// costs less quality than aiming for 0.98 × 20 MiB instead of 0.95 × 20,000,000 bytes gives back (VMAF, four
+    /// clips: 0.1 to 1.6 points up in all).
+    fn x264_preset(self) -> &'static str {
+        match self { Way::Usual => "medium", Way::Faster => "fast" }
+    }
+
+    /// The limit of `mb` megabytes in bytes. A custom size can be for somewhere that counts 1,000,000 bytes to the
+    /// megabyte, so it's always taken as that, the smaller of the two.
+    fn limit_bytes(self, preset: &str, mb: f64) -> f64 {
+        mb * if preset == "custom" { 1e6 } else { self.mb() }
+    }
+}
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +165,10 @@ pub struct Job {
 impl Job {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+        self.kill();
+    }
+
+    fn kill(&self) {
         if let Some(child) = self.child.lock().unwrap().as_mut() {
             let _ = child.kill();
         }
@@ -248,10 +297,10 @@ fn copy_bytes(clip: &Clip, start: f64, end: f64, keys: Option<&Keyframes>) -> f6
 
 /// `copy_bytes`: how big an exact copy would be. `crop_h`: how much of the clip's height a crop keeps (Crop::h); the
 /// export is never taller than that.
-pub fn plan(clip: &Clip, dur: f64, copy_bytes: f64, preset: &str, limit_mb: Option<f64>, frame: Frame, crop_h: f64) -> Plan {
+pub fn plan(way: Way, clip: &Clip, dur: f64, copy_bytes: f64, preset: &str, limit_mb: Option<f64>, frame: Frame, crop_h: f64) -> Plan {
     let src_fps = clip.fps.round().max(1.0) as u32;
-    let limit = if preset == "orig" { None } else { limit_mb.filter(|l| *l > 0.0).or(Some(DISCORD_FREE_MB)) };
-    if preset == "orig" || (limit.map_or(false, |l| copy_bytes <= l * 0.95 * 1e6) && frame == Frame::Original) {
+    let limit = way.limit_bytes(preset, limit_mb.filter(|l| *l > 0.0).unwrap_or(DISCORD_FREE_MB));
+    if preset == "orig" || (copy_bytes <= limit * way.fill() && frame == Frame::Original) {
         return Plan {
             mode: Mode::Copy,
             width: clip.width,
@@ -260,18 +309,18 @@ pub fn plan(clip: &Clip, dur: f64, copy_bytes: f64, preset: &str, limit_mb: Opti
             video_kbps: clip.video_kbps,
             audio_kbps: COPY_AUDIO_KBPS,
             target_bytes: None,
-            limit_bytes: limit.map(|l| l * 1e6),
+            limit_bytes: (preset != "orig").then_some(limit),
         };
     }
-    encode_plan(clip, dur, limit.unwrap_or(DISCORD_FREE_MB), frame, crop_h)
+    encode_plan(way, clip, dur, limit, frame, crop_h)
 }
 
-/// The re-encode that fits `dur` seconds in `limit` MB.
-fn encode_plan(clip: &Clip, dur: f64, limit: f64, frame: Frame, crop_h: f64) -> Plan {
+/// The re-encode that fits `dur` seconds in `limit` bytes.
+fn encode_plan(way: Way, clip: &Clip, dur: f64, limit: f64, frame: Frame, crop_h: f64) -> Plan {
     let src_fps = clip.fps.round().max(1.0) as u32;
     let src_h = if frame == Frame::Original { clip.height } else { even(clip.height as f64 * crop_h.clamp(MIN_CROP_H, 1.0)) };
-    let target_mb = limit * 0.95;
-    let total = target_mb * 8000.0 / dur;
+    let target = limit * way.fill();
+    let total = target / 125.0 / dur;
     let mut ak = 128.0;
     let mut vk = total - ak;
     if vk < 1500.0 {
@@ -299,8 +348,8 @@ fn encode_plan(clip: &Clip, dur: f64, limit: f64, frame: Frame, crop_h: f64) -> 
         // ~1.5% of the budget goes to MP4 container overhead.
         video_kbps: (vk * 0.985).round(),
         audio_kbps: ak,
-        target_bytes: Some(target_mb * 1e6),
-        limit_bytes: Some(limit * 1e6),
+        target_bytes: Some(target),
+        limit_bytes: Some(limit),
     }
 }
 
@@ -358,7 +407,20 @@ fn video_chain(clip: &Clip, plan: &Plan, frame: Frame, crop: Crop) -> String {
 
 /// x264's two-pass log files for one export (`-passlogfile` prefix), deleted when this is dropped: when the export
 /// finishes, fails or is cancelled. Before, only a finished export cleaned up, and the rest piled up.
-struct PassLogs(String);
+pub(crate) struct PassLogs(String);
+
+impl PassLogs {
+    /// A name for a new export's logs. Nothing is written yet.
+    pub(crate) fn new() -> PassLogs {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let name = format!("job{}-{}", util::now_ms(), N.fetch_add(1, Ordering::SeqCst));
+        PassLogs(util::cache_sub("passlog").join(name).to_string_lossy().into_owned())
+    }
+
+    fn prefix(&self) -> &str {
+        &self.0
+    }
+}
 
 const PASSLOG_SUFFIXES: [&str; 4] = ["-0.log", "-0.log.mbtree", "-0.log.temp", "-0.log.mbtree.temp"];
 
@@ -387,17 +449,14 @@ fn remove_stale(dir: &Path, max_secs: u64) {
 }
 
 /// Run ffmpeg with `-progress pipe:1`, reporting the fraction of `dur` encoded so far.
-fn run_ffmpeg(
-    tools: &Tools,
-    args: &[String],
-    dur: f64,
-    job: &Job,
-    mut on_frac: impl FnMut(f64),
-) -> Result<(), String> {
+fn run_ffmpeg(tools: &Tools, args: &[String], dur: f64, job: &Job, on_frac: impl FnMut(f64)) -> Result<(), String> {
+    run(tools.ffmpeg_cmd(), args, dur, job, on_frac)
+}
+
+fn run(mut cmd: Command, args: &[String], dur: f64, job: &Job, mut on_frac: impl FnMut(f64)) -> Result<(), String> {
     if job.cancel.load(Ordering::SeqCst) {
         return Err("cancelled".into());
     }
-    let mut cmd = tools.ffmpeg_cmd();
     cmd.args(["-v", "error", "-nostats", "-progress", "pipe:1"]).args(args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     util::log("info", &format!("ffmpeg {}", args.join(" ")));
@@ -405,6 +464,10 @@ fn run_ffmpeg(
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     *job.child.lock().unwrap() = Some(child);
+    // Cancelled while it was starting, when there was nothing to stop yet.
+    if job.cancel.load(Ordering::SeqCst) {
+        job.kill();
+    }
 
     let err_thread = std::thread::spawn(move || {
         let mut s = String::new();
@@ -433,11 +496,50 @@ fn run_ffmpeg(
     }
 }
 
+/// Set once it turns out that the graphics card can't read clips on this PC: the CPU does from then on.
+static CPU_READS: AtomicBool = AtomicBool::new(false);
+
+/// Run one of x264's passes. The faster way has the graphics card read the clip: the same picture, bit for bit, with
+/// less for the CPU to do (12% less time for a minute that's made smaller, 3% for a few seconds at full size). FFmpeg
+/// reads on the CPU by itself when the card doesn't know this kind of video. If the pass fails, it's run again that way,
+/// in case the card or its driver was why.
+pub(crate) fn run_pass(way: Way, cmd: impl Fn() -> Command, args: &[String], dur: f64, job: &Job, on_frac: impl FnMut(f64)) -> Result<(), String> {
+    match way {
+        Way::Usual => run(cmd(), args, dur, job, on_frac),
+        Way::Faster => pass_or_again(&CPU_READS, cmd, args, dur, job, on_frac),
+    }
+}
+
+fn pass_or_again(cpu_reads: &AtomicBool, cmd: impl Fn() -> Command, args: &[String], dur: f64, job: &Job, mut on_frac: impl FnMut(f64)) -> Result<(), String> {
+    if cpu_reads.load(Ordering::SeqCst) {
+        return run(cmd(), args, dur, job, on_frac);
+    }
+    let gpu: Vec<String> = ["-hwaccel", "d3d11va"].into_iter().map(String::from).chain(args.iter().cloned()).collect();
+    match run(cmd(), &gpu, dur, job, &mut on_frac) {
+        Err(e) if e != "cancelled" => util::log("warn", "trying again with the CPU reading the clip"),
+        done => return done,
+    }
+    run(cmd(), args, dur, job, on_frac)?;
+    cpu_reads.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// x264's settings at `kbps`, the same for both passes (the second refuses a first one made with other ones).
+pub(crate) fn x264(way: Way, kbps: f64, logs: &PassLogs) -> Vec<String> {
+    let mut a: Vec<String> = ["-c:v", "libx264", "-preset", way.x264_preset(), "-profile:v", "high"].map(String::from).into();
+    a.extend(["-b:v".into(), format!("{}k", kbps.round()), "-maxrate".into(), format!("{}k", (kbps * 1.6).round())]);
+    a.extend(["-bufsize".into(), format!("{}k", (kbps * 2.0).round()), "-passlogfile".into(), logs.prefix().into()]);
+    a
+}
+
 pub struct ExportCtx<'a> {
     pub tools: &'a Tools,
     pub clip: &'a Clip,
     pub out_dir: PathBuf,
     pub job: &'a Job,
+    pub way: Way,
+    /// Where the first pass may have been made already (the faster way only).
+    pub ahead: Option<&'a Ahead>,
 }
 
 /// The clip's keyframes, if they can be read (the editor has usually read them already).
@@ -446,6 +548,21 @@ fn clip_keys(tools: &Tools, clip: &Clip) -> Option<std::sync::Arc<Keyframes>> {
         .map_err(|e| util::log("warn", &format!("{e}; guessing the export's size from the clip's bitrate")))
         .ok()
         .filter(|k| !k.times.is_empty())
+}
+
+/// The first pass this export would need, the faster way. None when it's an exact copy, or too short to export.
+pub fn first_pass(tools: &Tools, clip: &Clip, req: &ExportRequest) -> Option<FirstPass> {
+    let way = Way::Faster;
+    let start = req.start.clamp(0.0, clip.duration);
+    let end = req.end.clamp(start, clip.duration);
+    if end - start < 0.2 {
+        return None;
+    }
+    let frame = Frame::of(&req.canvas, clip);
+    let crop = Crop::new(req.crop_x, req.crop_y, req.crop_h);
+    let bytes = copy_bytes(clip, start, end, clip_keys(tools, clip).as_deref());
+    let plan = plan(way, clip, end - start, bytes, &req.preset, req.limit_mb, frame, crop.h);
+    (plan.mode == Mode::Encode).then(|| FirstPass::new(way, clip, start, end - start, video_chain(clip, &plan, frame, crop), plan.video_kbps))
 }
 
 pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Progress)) -> Result<(ExportResult, Plan), String> {
@@ -460,7 +577,8 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
     let crop = Crop::new(req.crop_x, req.crop_y, req.crop_h);
     let keys = clip_keys(ctx.tools, clip);
     let cut = CopyCut::new(clip, start, keys.as_deref());
-    let mut plan = plan(clip, dur, copy_bytes(clip, start, end, keys.as_deref()), &req.preset, req.limit_mb, frame, crop.h);
+    let way = ctx.way;
+    let mut plan = plan(way, clip, dur, copy_bytes(clip, start, end, keys.as_deref()), &req.preset, req.limit_mb, frame, crop.h);
     std::fs::create_dir_all(&ctx.out_dir).map_err(|e| format!("Couldn't create the export folder: {e}"))?;
 
     let default_stem = format!("{}_discord", Path::new(&clip.file_name).file_stem().unwrap_or_default().to_string_lossy());
@@ -472,9 +590,12 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
     let t = format!("{dur:.3}");
     let audio = audio_graph(clip, &req.tracks);
 
+    // How far along it was when it started: what was made ahead took none of this export's time.
+    let had = std::cell::Cell::new(0.0);
     let mut report = |stage: &str, pct: f64| {
         let el = started.elapsed().as_secs_f64();
-        let eta = if pct > 3.0 && pct < 100.0 { Some(el * (100.0 - pct) / pct) } else { None };
+        let made = pct - had.get();
+        let eta = if made > 3.0 && pct < 100.0 { Some(el * (100.0 - pct) / made) } else { None };
         progress(Progress { stage: stage.into(), percent: (pct * 10.0).round() / 10.0, eta_sec: eta });
     };
 
@@ -495,29 +616,33 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
                 // Never hand over a file that's too big to send: make it fit instead.
                 Some(limit) if size > limit => {
                     util::log("warn", &format!("copy came out over the limit ({size} > {limit}); re-encoding"));
-                    plan = encode_plan(clip, dur, limit / 1e6, frame, crop.h);
+                    plan = encode_plan(way, clip, dur, limit, frame, crop.h);
                 }
                 _ => return Ok(()),
             }
         }
-        let passlog = util::cache_sub("passlog").join(format!("job{}", util::now_ms()));
-        let passlog_s = passlog.to_string_lossy().into_owned();
-        let _logs = PassLogs(passlog_s.clone());
         let vchain = video_chain(clip, &plan, frame, crop);
-        let x264 = |vk: f64| {
-            vec![
-                s("-c:v"), s("libx264"), s("-preset"), s("medium"), s("-profile:v"), s("high"),
-                s("-b:v"), format!("{}k", vk.round()), s("-maxrate"), format!("{}k", (vk * 1.6).round()),
-                s("-bufsize"), format!("{}k", (vk * 2.0).round()), s("-passlogfile"), passlog_s.clone(),
-            ]
+        // Pass 1: video only, analysis. If it was made ahead it's there; if it's being made, wait for the rest of it.
+        let first = FirstPass::new(way, clip, start, dur, vchain.clone(), plan.video_kbps);
+        let ahead = ctx.ahead.and_then(|a| a.take(&first)).filter(|w| {
+            had.set(w.fraction() * 30.0);
+            report("analyse", had.get());
+            w.finish(ctx.job, |f| report("analyse", f * 30.0)).is_ok()
+        });
+        if ctx.job.cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let own;
+        let logs = match &ahead {
+            Some(w) => w.logs(),
+            None => {
+                had.set(0.0);
+                report("analyse", 0.0);
+                own = PassLogs::new();
+                first.run(|| ctx.tools.ffmpeg_cmd(), &own, ctx.job, |f| report("analyse", f * 30.0))?;
+                &own
+            }
         };
-        // Pass 1: video only, analysis.
-        let mut p1 = vec![s("-y"), s("-ss"), ss.clone(), s("-i"), clip.path.clone(), s("-t"), t.clone()];
-        p1.extend([s("-filter_complex"), vchain.clone(), s("-map"), s("[vout]"), s("-an")]);
-        p1.extend(x264(plan.video_kbps));
-        p1.extend([s("-pass"), s("1"), s("-f"), s("null"), s("NUL")]);
-        report("analyse", 0.0);
-        run_ffmpeg(ctx.tools, &p1, dur, ctx.job, |f| report("analyse", f * 30.0))?;
 
         // Pass 2 (repeated once at a lower bitrate if it overshoots the limit).
         let mut vk = plan.video_kbps;
@@ -530,11 +655,11 @@ pub fn export(ctx: &ExportCtx, req: &ExportRequest, mut progress: impl FnMut(Pro
             } else {
                 p2.push(s("-an"));
             }
-            p2.extend(x264(vk));
+            p2.extend(x264(way, vk, logs));
             p2.extend([s("-pass"), s("2"), s("-movflags"), s("+faststart")]);
             p2.push(part.to_string_lossy().into_owned());
             let (lo, span) = if attempt == 0 { (30.0, 67.0) } else { (90.0, 8.0) };
-            run_ffmpeg(ctx.tools, &p2, dur, ctx.job, |f| report("encode", lo + f * span))?;
+            run_pass(way, || ctx.tools.ffmpeg_cmd(), &p2, dur, ctx.job, |f| report("encode", lo + f * span))?;
             let size = std::fs::metadata(&part).map(|m| m.len() as f64).unwrap_or(0.0);
             match (plan.limit_bytes, plan.target_bytes) {
                 (Some(limit), Some(target)) if size > limit && attempt == 0 => {
@@ -656,7 +781,7 @@ mod tests {
 
     /// The plan when all that's known is the clip's average bitrate.
     fn plan_avg(c: &Clip, dur: f64, preset: &str, limit: Option<f64>, frame: Frame, crop_h: f64) -> Plan {
-        plan(c, dur, copy_bytes(c, 0.0, dur, None), preset, limit, frame, crop_h)
+        plan(Way::Usual, c, dur, copy_bytes(c, 0.0, dur, None), preset, limit, frame, crop_h)
     }
 
     #[test]
@@ -688,6 +813,68 @@ mod tests {
             assert_eq!(p.limit_bytes, Some(20e6));
             assert_eq!((p.width, p.height, p.fps), (1920, 1080, 60)); // 24 s → ≈6.2 Mbps → 1080p60
         }
+    }
+
+    /// The faster way (experimental) counts Discord's limits in MiB and uses more of them. A custom size may be for a
+    /// site that counts 1,000,000 bytes to the megabyte, so it never goes over that. The UI's capOf is the same rule.
+    #[test]
+    fn the_faster_way_uses_discords_whole_limit() {
+        let (c, f) = (rl_clip(), Way::Faster);
+        let p = |preset, mb| plan(f, &c, 24.0, copy_bytes(&c, 0.0, 24.0, None), preset, Some(mb), Frame::Original, 1.0);
+        assert_eq!((p("d20", 20.0).limit_bytes, p("d20", 20.0).target_bytes), (Some(20_971_520.0), Some(20_971_520.0 * 0.98)));
+        assert_eq!((p("custom", 20.0).limit_bytes, p("custom", 20.0).target_bytes), (Some(20e6), Some(19.6e6)));
+        assert_eq!((f.limit_bytes("d50", 50.0), f.limit_bytes("d500", 500.0)), (52_428_800.0, 524_288_000.0));
+        assert_eq!(Way::Usual.limit_bytes("d50", 50.0), 50e6);
+    }
+
+    /// The usual way runs exactly what 0.7.1 ran: nothing of the experiment gets in while it's off.
+    #[test]
+    fn the_usual_way_has_not_changed() {
+        let logs = PassLogs("L".into());
+        let usual = "-c:v libx264 -preset medium -profile:v high -b:v 5000k -maxrate 8000k -bufsize 10000k -passlogfile L";
+        assert_eq!(x264(Way::Usual, 5000.0, &logs).join(" "), usual);
+        let args = |way| FirstPass::new(way, &rl_clip(), 1.0, 2.0, "[0:v]null[vout]".into(), 5000.0).args(&logs).join(" ");
+        assert_eq!(args(Way::Usual), format!("-y -ss 1.000 -i x.mp4 -t 2.000 -filter_complex [0:v]null[vout] -map [vout] -an {usual} -pass 1 -f null NUL"));
+        assert!(args(Way::Faster).contains("-preset fast") && args(Way::Faster).contains("lookahead-threads="));
+        // cmd.exe stands in for ffmpeg, and fails: the usual way doesn't try a second time.
+        let ran = std::cell::Cell::new(0);
+        let make = || {
+            ran.set(ran.get() + 1);
+            let mut c = Command::new("cmd.exe");
+            c.args(["/C", "exit 1", "&"]);
+            c
+        };
+        assert!(run_pass(Way::Usual, make, &[], 1.0, &Job::default(), |_| {}).is_err() && ran.get() == 1);
+    }
+
+    /// If a pass fails while the graphics card reads the clip, it's run again with the CPU reading it, and that's how
+    /// it stays. A pass that was cancelled isn't run again.
+    #[test]
+    fn a_pass_that_fails_is_run_again_without_the_graphics_card() {
+        let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into()));
+        let (ran, cpu) = (std::cell::RefCell::new(Vec::new()), AtomicBool::new(false));
+        // cmd.exe stands in for ffmpeg: `/C exit N` ends at once, and ignores the arguments that follow.
+        let go = |codes: &[i32], job: &Job| {
+            ran.borrow_mut().clear();
+            let make = || {
+                let mut c = Command::new(&cmd);
+                let code = codes[ran.borrow().len()];
+                ran.borrow_mut().push(code);
+                c.args(["/C", &format!("exit {code}"), "&"]);
+                c
+            };
+            pass_or_again(&cpu, make, &[], 1.0, job, |_| {})
+        };
+        assert!(go(&[1, 1], &Job::default()).is_err(), "both failed: it wasn't the graphics card");
+        assert!(ran.borrow().len() == 2 && !cpu.load(Ordering::SeqCst));
+        assert!(go(&[1, 0], &Job::default()).is_ok());
+        assert!(ran.borrow().len() == 2 && cpu.load(Ordering::SeqCst));
+        assert!(go(&[0], &Job::default()).is_ok(), "the CPU straight away");
+        cpu.store(false, Ordering::SeqCst);
+        let job = Job::default();
+        job.cancel();
+        assert_eq!(go(&[1, 0], &job), Err("cancelled".into()));
+        assert!(ran.borrow().len() <= 1);
     }
 
     /// An ultrawide clip (3440×1440) exports whole in its own 21:9 shape, or as a 16:9 crop placed over the
@@ -741,7 +928,7 @@ mod tests {
         let times: Vec<f64> = (0..61).map(|s| s as f64 + 0.309).collect();
         let bytes: Vec<u64> = (0..61).map(|s| if s < 30 { 375_000 } else { 2_560_000 }).collect();
         let keys = Keyframes { times, bytes };
-        let planned = |start: f64, end: f64| plan(&c, end - start, copy_bytes(&c, start, end, Some(&keys)), "d20", Some(20.0), Frame::Original, 1.0);
+        let planned = |start: f64, end: f64| plan(Way::Usual, &c, end - start, copy_bytes(&c, start, end, Some(&keys)), "d20", Some(20.0), Frame::Original, 1.0);
 
         let mb = copy_bytes(&c, 49.218, 56.633, Some(&keys)) / 1e6;
         assert!((21.3..21.7).contains(&mb), "{mb}");
@@ -799,7 +986,7 @@ mod tests {
                 clip_id: clip.id.clone(), start, end, preset: "custom".into(), limit_mb: Some(limit), canvas: "original".into(),
                 crop_x: 0.5, crop_y: 0.5, crop_h: 1.0, tracks: vec![], file_name: String::new(), copy_to_clipboard: false,
             };
-            export(&ExportCtx { tools, clip, out_dir: dir.clone(), job: &job }, &req, |_| {}).unwrap().0
+            export(&ExportCtx { tools, clip, out_dir: dir.clone(), job: &job, way: Way::Usual, ahead: None }, &req, |_| {}).unwrap().0
         };
         // Opens on `start`: the first picture is that moment's, and picture and sound both last as long as the selection.
         let opens_on = |path: &str, start: f64, dur: f64| {

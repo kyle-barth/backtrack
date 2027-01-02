@@ -15,6 +15,10 @@
                      and its notes wait to be shown with the next release that has one. }
    ===================================================================== */
 window.BT_NOTES = [
+  { version: '0.7.2', date: '2027-01-02', title: 'Faster exports to try', items: [
+    { kind: 'new', text: 'Try faster exports', more: 'Backtrack gets started while you’re still picking your selection, so there’s less left to do when you press Export. On our test PC, 30 seconds of video took 5 seconds instead of 9.5. It’s experimental, so it’s off until you turn it on.', go: '#settings-experimental', highlight: true },
+    { kind: 'new', text: 'They use more of Discord’s size limit', more: 'Your videos get about 8% more data, so they look a little sharper. Sizes in Backtrack look about 5% smaller while it’s on, because it then counts megabytes the way Discord and Windows do.' },
+  ] },
   { version: '0.7.1', date: '2026-12-31', title: 'Our own recorder works on NVIDIA', items: [
     { kind: 'fixed', text: 'Backtrack’s own screen recorder works on NVIDIA cards', more: 'Clips could show some frames at the wrong moment. It’s now been tested on an RTX 3080 and an RTX 2070 SUPER. It’s still experimental, and if you haven’t turned it on, your recordings are made exactly as before.', go: '#settings-experimental', highlight: true },
     { kind: 'fixed', text: 'Its clips are smoother', more: 'They could repeat frames when a game ran at 45 to 117 fps, or freeze for a moment when a game used the whole processor.' },

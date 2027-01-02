@@ -11,6 +11,7 @@
      mock=exportfail  the first export fails part-way (to test the error state + Retry)
      mock=slow        the first list_clips takes 6 s, like the real first scan
      mock=static      keep the original recording dates instead of making the newest clip 3 min old
+     mock=fasterexports  faster exports (Settings > Experimental) are on
    Recorder (phase 2):
      mock=recorderoff       the replay buffer starts off
      mock=recorderstarting  the buffer stays in "starting"
@@ -184,23 +185,26 @@ function keyframesOf(clip, uneven){
   }
   return {times, bytes};
 }
-function planExport(req, clip, uneven){
+// fast: faster exports (experimental) count megabytes as Discord and Windows do, and use more of the limit (export.rs Way)
+function planExport(req, clip, uneven, fast){
+  const MB = fast ? 1048576 : 1e6;
   const dur = req.end - req.start, vert = req.canvas === '9:16', limit = req.limitMb;
   const wide = req.canvas === '16:9' && clip.width/clip.height > 16/9 + .03;   // a 16:9 crop of an ultrawide clip
   // the bytes of that part, from the keyframe a copy has to begin on (export.rs copy_bytes)
   const {times, bytes} = keyframesOf(clip, uneven), first = Math.max(0, times.filter(t => t <= req.start + .008).length - 1), secs = req.end - times[first];
   const video = bytes.reduce((s, b, i) => i < first || times[i] >= req.end ? s : s + b*Math.min(1, (req.end - times[i])/((times[i + 1] || clip.duration) - times[i])), 0);
-  const copyMB = (video + 192*125*secs)/1e6;
-  if (req.preset === 'orig' || (limit && copyMB <= limit*.95 && !vert && !wide)){
-    return {mode:'copy', dur, width:clip.width, height:clip.height, fps:Math.round(clip.fps), vk:Math.round(video/125/secs), ak:192, mb:copyMB, secs:Math.max(1, dur/40)};
+  const copyMB = (video + 192*125*secs)/MB;
+  const target = (fast ? .98 : .95)*limit*(req.preset === 'custom' ? 1e6/MB : 1), kbits = target*MB/125;   // export.rs limit_bytes
+  if (req.preset === 'orig' || (limit && copyMB <= target && !vert && !wide)){
+    return {mode:'copy', dur, width:clip.width, height:clip.height, fps:Math.round(clip.fps), vk:Math.round(video/125/secs), ak:192, bytes:copyMB*MB, secs:Math.max(1, dur/40)};
   }
-  const target = limit*.95; let ak = 128, vk = target*8000/dur - ak; if (vk < 1500){ ak = 96; vk = target*8000/dur - ak; }
+  let ak = 128, vk = kbits/dur - ak; if (vk < 1500){ ak = 96; vk = kbits/dur - ak; }
   vk = Math.min(vk, 20000);
   // a crop is never exported taller than the part it keeps
   const srcH = vert || wide ? even(clip.height*Math.min(1, Math.max(.3, isFinite(req.cropH) ? +req.cropH : 1))) : clip.height;
   const L = LADDER.find(l => vk >= l.k), h = Math.min(L.res, srcH), fps = Math.min(L.fps, Math.round(clip.fps));
   const width = vert ? even(h*9/16) : wide ? even(h*16/9) : even(h*clip.width/clip.height), height = h;
-  return {mode:'encode', dur, width, height, fps, vk:Math.round(vk), ak, mb:(vk + ak)*dur/8000*.995, secs:Math.max(3, dur*.45)};
+  return {mode:'encode', dur, width, height, fps, vk:Math.round(vk), ak, bytes:(vk + ak)*dur*125*.995, secs:Math.max(3, dur*(fast ? .38 : .45))};
 }
 
 /* ------------------------------------------------------------------ the mock */
@@ -222,6 +226,7 @@ function create(){
     customMb: 25,
     autoCopy: true,
     quickLen: 20,
+    fasterExports: flags.has('fasterexports'),
     ffmpegPath: flags.has('noffmpeg') ? null : FFMPEG,
     recorder: {
       enabled: !flags.has('recorderoff'),
@@ -464,6 +469,7 @@ function create(){
       settings.customMb = s.customMb > .5 ? +s.customMb : 25;
       settings.autoCopy = !!s.autoCopy;
       settings.quickLen = s.quickLen >= 3 ? +s.quickLen : 20;
+      settings.fasterExports = !!s.fasterExports;
       // recorder: same normalisation as the backend; pipeline changes restart (and empty) the buffer
       if (s.recorder){
         const r0 = settings.recorder, n = Object.assign({}, r0, clone(s.recorder));
@@ -543,7 +549,7 @@ function create(){
       if (!settings.ffmpegPath) return Promise.reject("FFmpeg wasn't found. Install it (winget install Gyan.FFmpeg.Essentials) and restart Backtrack.");
       const c = need(req.clipId);
       if (!(req.end > req.start)) return Promise.reject('The selection is empty.');
-      const plan = planExport(req, c, flags.has('uneven'));
+      const plan = planExport(req, c, flags.has('uneven'), settings.fasterExports);
       // a faster clock than real x264 (≈ 0.45 s per selected second), so screenshots and tests finish quickly
       const T = plan.mode === 'copy' ? 1300 : Math.min(3200, Math.max(2000, 1600 + plan.dur*50));
       const fail = flags.has('exportfail') && !failedOnce;
@@ -565,7 +571,7 @@ function create(){
           let name = base + '.mp4', n = 2;
           while (usedNames.has(lower(settings.exportDir + '\\' + name))) name = `${base} (${n++}).mp4`;
           const path = settings.exportDir + '\\' + name; usedNames.add(lower(path));
-          const res = {path, fileName:name, sizeBytes:Math.round(plan.mb*1e6), width:plan.width, height:plan.height, fps:plan.fps,
+          const res = {path, fileName:name, sizeBytes:Math.round(plan.bytes), width:plan.width, height:plan.height, fps:plan.fps,
             videoKbps:plan.vk, audioKbps:plan.ak, durationSec:Math.round(plan.dur*1000)/1000, elapsedSec:Math.round(plan.secs*10)/10,
             mode:plan.mode, copied:!!req.copyToClipboard};
           c.exports.unshift({path, sizeBytes:res.sizeBytes, preset:req.preset, width:res.width, height:res.height, fps:res.fps, at:Date.now()});
@@ -573,6 +579,7 @@ function create(){
         }, 100);
       });
     },
+    prepare_export(){},   // nothing to get ahead of: the mock's exports are made up
     cancel_export(){ if (job) job.cancel(); },
     save_trimmed_copy({clipId, start, end}){
       if (job || slot) return Promise.reject(BUSY);
